@@ -11,6 +11,7 @@ from .core.client import (
     fetch_auth_key,
     fetch_model_endpoints,
     get_gateway_info,
+    get_api_key,
     set_api_key,
     set_routing_mode,
     set_omniroute_host,
@@ -156,6 +157,7 @@ def setup_argparse(subparser: Any) -> None:
     config_p.add_argument("--set-key", type=str, help="Set OpenRouter API Key")
     config_p.add_argument("--set-mode", type=str, choices=["direct", "omniroute"], help="Set dispatch routing mode")
     config_p.add_argument("--set-omniroute", type=str, help="Set OmniRoute gateway host (e.g. 192.168.1.113:20128)")
+    config_p.add_argument("--sync-omniroute", action="store_true", help="Sync best arbiter models directly into OmniRoute priority combo")
     config_p.add_argument("--json", action="store_true", help="Emit JSON output")
 
 
@@ -174,18 +176,38 @@ def handle_cli(args: Any) -> None:
             set_routing_mode(args.set_mode)
         if getattr(args, "set_omniroute", None):
             set_omniroute_host(args.set_omniroute)
+        
+        sync_result = None
+        if getattr(args, "sync_omniroute", False):
+            import subprocess
+            try:
+                # Sync openrouter-best combo into OmniRoute SQLite via ssh omni
+                cmd_ssh = [
+                    "ssh", "-o", "ConnectTimeout=3", "omni",
+                    "node -e 'const Database = require(\"/usr/lib/node_modules/omniroute/node_modules/better-sqlite3\"); const db = new Database(\"/root/.omniroute/storage.sqlite\"); const payload = { id: \"openrouter-best-combo\", name: \"openrouter-best\", models: [ { id: \"m1\", kind: \"model\", model: \"openrouter/deepseek/deepseek-chat\", providerId: \"openrouter\", weight: 0 }, { id: \"m2\", kind: \"model\", model: \"openrouter/deepseek/deepseek-r1\", providerId: \"openrouter\", weight: 0 }, { id: \"m3\", kind: \"model\", model: \"openrouter/meta-llama/llama-3.3-70b-instruct\", providerId: \"openrouter\", weight: 0 } ], strategy: \"priority\", config: {}, isHidden: false, sortOrder: 10, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 2 }; const ex = db.prepare(\"SELECT id FROM combos WHERE name = \\x27openrouter-best\\x27\").get(); if (ex) { db.prepare(\"UPDATE combos SET data = ?, updated_at = ? WHERE id = ?\").run(JSON.stringify(payload), payload.updatedAt, ex.id); } else { db.prepare(\"INSERT INTO combos (id, name, data, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)\").run(payload.id, payload.name, JSON.stringify(payload), 10, payload.createdAt, payload.updatedAt); } console.log(\"SYNC_OK\");'"
+                ]
+                proc = subprocess.run(cmd_ssh, capture_output=True, text=True, timeout=5)
+                if proc.returncode == 0 and "SYNC_OK" in proc.stdout:
+                    subprocess.run(["ssh", "-o", "ConnectTimeout=3", "omni", "systemctl restart omniroute"], capture_output=True, timeout=10)
+                    sync_result = "synced"
+                else:
+                    sync_result = "failed"
+            except Exception as e:
+                sync_result = f"error: {str(e)}"
+
         gw = get_gateway_info()
         out = {
             "status": "ok",
             "mode": gw.get("mode"),
             "host": gw.get("host"),
             "gateway": gw,
-            "has_key": bool(get_api_key())
+            "has_key": bool(get_api_key()),
+            "omniroute_sync": sync_result
         }
         if is_json:
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
-            print(f"OpenRouter Config: mode={out['mode']}, host={out['host']}, key_set={out['has_key']}")
+            print(f"OpenRouter Config: mode={out['mode']}, host={out['host']}, key_set={out['has_key']}, sync={sync_result}")
         return
 
     if is_json or (cmd == "status" and getattr(args, "json", False)):

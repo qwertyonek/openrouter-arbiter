@@ -351,7 +351,7 @@ function OpenRouterPage() {
 										onClick: async () => {
 											const nextMode = omniroute.is_direct !== false ? "omniroute" : "direct";
 											await window.hermes?.invoke("terminal.exec", {
-												command: `hermes openrouter config --set-mode ${nextMode} --json`,
+												command: `hermes openrouter config --set-mode ${nextMode} --sync-omniroute --json`,
 											});
 											fetchStatus(false);
 										},
