@@ -187,16 +187,61 @@ def handle_cli(args: Any) -> None:
             import subprocess
             try:
                 # Sync openrouter-best combo into OmniRoute SQLite via ssh omni
-                cmd_ssh = [
-                    "ssh", "-o", "ConnectTimeout=3", "omni",
-                    "node -e 'const Database = require(\"/usr/lib/node_modules/omniroute/node_modules/better-sqlite3\"); const db = new Database(\"/root/.omniroute/storage.sqlite\"); const payload = { id: \"openrouter-best-combo\", name: \"openrouter-best\", models: [ { id: \"m1\", kind: \"model\", model: \"openrouter/deepseek/deepseek-chat\", providerId: \"openrouter\", weight: 0 }, { id: \"m2\", kind: \"model\", model: \"openrouter/deepseek/deepseek-r1\", providerId: \"openrouter\", weight: 0 }, { id: \"m3\", kind: \"model\", model: \"openrouter/meta-llama/llama-3.3-70b-instruct\", providerId: \"openrouter\", weight: 0 } ], strategy: \"priority\", config: {}, isHidden: false, sortOrder: 10, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 2 }; const ex = db.prepare(\"SELECT id FROM combos WHERE name = \\x27openrouter-best\\x27\").get(); if (ex) { db.prepare(\"UPDATE combos SET data = ?, updated_at = ? WHERE id = ?\").run(JSON.stringify(payload), payload.updatedAt, ex.id); } else { db.prepare(\"INSERT INTO combos (id, name, data, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)\").run(payload.id, payload.name, JSON.stringify(payload), 10, payload.createdAt, payload.updatedAt); } console.log(\"SYNC_OK\");'"
-                ]
-                proc = subprocess.run(cmd_ssh, capture_output=True, text=True, timeout=5)
+                py_sync_script = (
+                    "import sqlite3, json, copy, datetime\n"
+                    "con = sqlite3.connect('/root/.omniroute/storage.sqlite')\n"
+                    "cur = con.cursor()\n"
+                    "catRow = cur.execute(\"SELECT key, value FROM key_value WHERE key LIKE 'openrouter:%'\").fetchone()\n"
+                    "if catRow and catRow[1]:\n"
+                    "    try:\n"
+                    "        catalog = json.loads(catRow[1])\n"
+                    "        if not any(m.get('id') == 'deepseek/deepseek-v4.1-flash-1017' for m in catalog):\n"
+                    "            v41 = next((m for m in catalog if m.get('id') == 'deepseek/deepseek-v4.1-flash'), None)\n"
+                    "            if v41:\n"
+                    "                item = copy.deepcopy(v41)\n"
+                    "                item['id'] = 'deepseek/deepseek-v4.1-flash-1017'\n"
+                    "                item['name'] = 'DeepSeek: DeepSeek V4.1 Flash (1017 snapshot)'\n"
+                    "                catalog.append(item)\n"
+                    "                cur.execute('UPDATE key_value SET value = ? WHERE key = ?', (json.dumps(catalog), catRow[0]))\n"
+                    "    except Exception:\n"
+                    "        pass\n"
+                    "now = datetime.datetime.now(datetime.timezone.utc).isoformat()\n"
+                    "payload = {\n"
+                    "    'id': 'openrouter-best-combo',\n"
+                    "    'name': 'openrouter-best',\n"
+                    "    'models': [\n"
+                    "        {'id': 'm1', 'kind': 'model', 'model': 'openrouter/deepseek/deepseek-v4.1-flash', 'providerId': 'openrouter', 'weight': 0},\n"
+                    "        {'id': 'm2', 'kind': 'model', 'model': 'openrouter/deepseek/deepseek-v4.1-flash-1017', 'providerId': 'openrouter', 'weight': 0},\n"
+                    "        {'id': 'm3', 'kind': 'model', 'model': 'openrouter/deepseek/deepseek-v4-flash', 'providerId': 'openrouter', 'weight': 0}\n"
+                    "    ],\n"
+                    "    'strategy': 'priority',\n"
+                    "    'config': {},\n"
+                    "    'isHidden': False,\n"
+                    "    'sortOrder': 10,\n"
+                    "    'createdAt': now,\n"
+                    "    'updatedAt': now,\n"
+                    "    'version': 2\n"
+                    "}\n"
+                    "ex = cur.execute(\"SELECT id FROM combos WHERE name = 'openrouter-best'\").fetchone()\n"
+                    "if ex:\n"
+                    "    cur.execute('UPDATE combos SET data = ?, updated_at = ? WHERE id = ?', (json.dumps(payload), now, ex[0]))\n"
+                    "else:\n"
+                    "    cur.execute('INSERT INTO combos (id, name, data, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', (payload['id'], payload['name'], json.dumps(payload), 10, now, now))\n"
+                    "con.commit()\n"
+                    "print('SYNC_OK')\n"
+                )
+                proc = subprocess.run(
+                    ["ssh", "-o", "ConnectTimeout=3", "omni", "python3"],
+                    input=py_sync_script,
+                    text=True,
+                    capture_output=True,
+                    timeout=8
+                )
                 if proc.returncode == 0 and "SYNC_OK" in proc.stdout:
                     subprocess.run(["ssh", "-o", "ConnectTimeout=3", "omni", "systemctl restart omniroute"], capture_output=True, timeout=10)
                     sync_result = "synced"
                 else:
-                    sync_result = "failed"
+                    sync_result = f"failed: {proc.stderr or proc.stdout}"
             except Exception as e:
                 sync_result = f"error: {str(e)}"
 
