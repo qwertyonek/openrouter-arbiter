@@ -37,6 +37,125 @@ def get_api_key() -> Optional[str]:
     return None
 
 
+def save_env_var(key: str, val: str) -> None:
+    """Save or update key=val in ~/.hermes/.env."""
+    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lines: List[str] = []
+    found = False
+    if ENV_PATH.exists():
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    stripped = line.strip()
+                    if stripped.startswith(f"{key}="):
+                        lines.append(f'{key}="{val}"\n')
+                        found = True
+                    else:
+                        lines.append(line)
+        except Exception:
+            pass
+    if not found:
+        lines.append(f'{key}="{val}"\n')
+    with open(ENV_PATH, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+    os.environ[key] = val
+
+
+def set_api_key(new_key: str) -> bool:
+    """Persist new OpenRouter API key."""
+    if not new_key or not new_key.strip():
+        return False
+    save_env_var("OPENROUTER_API_KEY", new_key.strip())
+    return True
+
+
+def get_routing_mode() -> str:
+    """Return 'direct' (default) or 'omniroute'."""
+    val = os.environ.get("OPENROUTER_ROUTING_MODE", "").strip().lower()
+    if val in ("direct", "omniroute"):
+        return val
+    if ENV_PATH.exists():
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip().startswith("OPENROUTER_ROUTING_MODE="):
+                        m = line.strip().split("=", 1)[1].strip().strip('"').strip("'").lower()
+                        if m in ("direct", "omniroute"):
+                            return m
+        except Exception:
+            pass
+    return "direct"
+
+
+def set_routing_mode(mode: str) -> None:
+    if mode in ("direct", "omniroute"):
+        save_env_var("OPENROUTER_ROUTING_MODE", mode)
+
+
+def get_omniroute_host() -> Optional[str]:
+    host = os.environ.get("OMNIROUTE_BASE_URL") or os.environ.get("OMNIROUTE_HOST")
+    if host and host.strip():
+        return host.strip()
+    if ENV_PATH.exists():
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("OMNIROUTE_BASE_URL=") or s.startswith("OMNIROUTE_HOST="):
+                        v = s.split("=", 1)[1].strip().strip('"').strip("'")
+                        if v:
+                            return v
+        except Exception:
+            pass
+    return None
+
+
+def set_omniroute_host(host: str) -> None:
+    save_env_var("OMNIROUTE_BASE_URL", host.strip())
+
+
+def get_gateway_info() -> Dict[str, Any]:
+    mode = get_routing_mode()
+    omni_host = get_omniroute_host()
+    
+    if mode == "omniroute" and omni_host:
+        clean = omni_host.replace("http://", "").replace("https://", "").rstrip("/")
+        status = "offline"
+        try:
+            url = f"http://{clean}/health"
+            req = urllib.request.Request(url, headers={"User-Agent": "OpenRouter-Arbiter/1.0"})
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                if resp.status < 400:
+                    status = "connected"
+        except Exception:
+            try:
+                base = f"http://{clean}/"
+                req = urllib.request.Request(base, headers={"User-Agent": "OpenRouter-Arbiter/1.0"})
+                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    if resp.status < 500:
+                        status = "connected"
+            except Exception:
+                status = "offline"
+        
+        return {
+            "mode": "omniroute",
+            "host": clean,
+            "status": status,
+            "label": "OmniRoute AI Gateway",
+            "description": "Dynamic failover & combos mirror winning OpenRouter Arbiter order.",
+            "is_direct": False
+        }
+
+    return {
+        "mode": "direct",
+        "host": "openrouter.ai/api/v1",
+        "status": "connected",
+        "label": "Direct OpenRouter API",
+        "description": "Native HTTP dispatch directly to OpenRouter. Zero middleware required.",
+        "is_direct": True
+    }
+
+
 def _read_cache(file_name: str, ttl_s: int) -> Optional[Any]:
     cache_file = CACHE_DIR / file_name
     if not cache_file.exists():

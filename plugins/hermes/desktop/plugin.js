@@ -242,10 +242,19 @@ function OpenRouterPage() {
 										className: "text-xs font-medium text-(--ui-text-tertiary) uppercase tracking-wider",
 										children: "OpenRouter Account",
 									}),
-									jsx(Badge, {
-										variant: "outline",
-										className: "text-[0.625rem] border-indigo-500/30 text-indigo-400 bg-indigo-500/10",
-										children: auth.label || "sk-or-v1-…",
+									jsx("button", {
+										type: "button",
+										onClick: async () => {
+											const entered = prompt("Enter OpenRouter API Key (sk-or-v1-...):");
+											if (entered && entered.trim().startsWith("sk-or-")) {
+												await window.hermes?.invoke("terminal.exec", {
+													command: `hermes openrouter config --set-key ${entered.trim()} --json`,
+												});
+												fetchStatus(true);
+											}
+										},
+										className: "text-[0.6875rem] font-medium text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer",
+										children: auth.label ? "Change Key" : "Set API Key",
 									}),
 								],
 							}),
@@ -283,7 +292,7 @@ function OpenRouterPage() {
 						],
 					}),
 
-					// Card 2: OmniRoute Gateway
+					// Card 2: Routing Mode & Credentials Gateway
 					jsxs("div", {
 						className: "p-4 rounded-xl border border-(--ui-stroke-secondary) bg-(--card) flex flex-col justify-between space-y-3",
 						children: [
@@ -292,12 +301,17 @@ function OpenRouterPage() {
 								children: [
 									jsx("span", {
 										className: "text-xs font-medium text-(--ui-text-tertiary) uppercase tracking-wider",
-										children: "OmniRoute AI Gateway",
+										children: "Connection & Gateway",
 									}),
 									jsx(Badge, {
 										variant: "outline",
-										className: "text-[0.625rem] border-emerald-500/30 text-emerald-400 bg-emerald-500/10",
-										children: "Active / Sync",
+										className: cn(
+											"text-[0.625rem]",
+											omniroute.is_direct !== false
+												? "border-sky-500/40 text-sky-400 bg-sky-500/10"
+												: "border-emerald-500/30 text-emerald-400 bg-emerald-500/10",
+										),
+										children: omniroute.is_direct !== false ? "Direct OpenRouter" : "OmniRoute Gateway",
 									}),
 								],
 							}),
@@ -305,20 +319,45 @@ function OpenRouterPage() {
 								className: "flex items-baseline gap-2",
 								children: [
 									jsx("span", {
-										className: "text-base font-semibold text-(--ui-text-primary)",
-										children: omniroute.host || "192.168.1.113:20128",
+										className: "text-base font-semibold text-(--ui-text-primary) font-mono",
+										children: omniroute.host || "openrouter.ai/api/v1",
 									}),
 								],
 							}),
 							jsx("p", {
 								className: "text-xs text-(--ui-text-tertiary)",
-								children: "Dynamic failover & combos automatically mirror winning OpenRouter Arbiter provider order.",
+								children:
+									omniroute.is_direct !== false
+										? "Default native dispatch: connects straight to OpenRouter API. No gateway or local proxy needed."
+										: "OmniRoute AI Gateway: proxy mode with failover combos matching winning Arbiter provider order.",
 							}),
-							jsx("div", {
-								className: "text-[0.6875rem] text-emerald-400 flex items-center gap-1",
+							jsxs("div", {
+								className: "flex items-center justify-between text-[0.6875rem] pt-1 border-t border-(--ui-stroke-secondary)/40",
 								children: [
-									jsx("span", { children: "●" }),
-									jsx("span", { children: "Connected via CT 114 storage" }),
+									jsxs("span", {
+										className: "text-(--ui-text-tertiary) flex items-center gap-1",
+										children: [
+											jsx("span", {
+												className: omniroute.status === "connected" ? "text-emerald-400" : "text-amber-400",
+												children: "●",
+											}),
+											jsx("span", {
+												children: omniroute.is_direct !== false ? "Direct / Zero-config" : "Self-hosted Gateway",
+											}),
+										],
+									}),
+									jsx("button", {
+										type: "button",
+										onClick: async () => {
+											const nextMode = omniroute.is_direct !== false ? "omniroute" : "direct";
+											await window.hermes?.invoke("terminal.exec", {
+												command: `hermes openrouter config --set-mode ${nextMode} --json`,
+											});
+											fetchStatus(false);
+										},
+										className: "text-[0.6875rem] font-medium text-indigo-400 hover:text-indigo-300 underline underline-offset-2 transition-colors",
+										children: omniroute.is_direct !== false ? "Switch to OmniRoute" : "Switch to Direct",
+									}),
 								],
 							}),
 						],
