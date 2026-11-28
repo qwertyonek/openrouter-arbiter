@@ -1,0 +1,27 @@
+{
+  "name": "@ggwp/dsh-openrouter-manager",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenRouter account management inside DeepSeek Harness: real per-endpoint prices, cumulative spend analytics, cache-aware cost optimisation, provider routing and preset sync.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["lib", "locale/*.json", "docs", "cordis.patch.yml", "icon.svg"],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": false,
+      "inject": ["@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-layout"]
+    }
+  }
+}

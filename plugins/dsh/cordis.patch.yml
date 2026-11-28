@@ -1,0 +1,44 @@
+# GGWP OpenRouter Manager: account, prices, costs and routing inside DSH.
+#
+# Writes are ENABLED for one preset, behind a price check: the plugin prices the
+# model that preset actually runs against every endpoint serving it, using this
+# Harness's own token profile, and moves the order to a cheaper trusted provider
+# only when the saving is real, stable and outside the cooldown.
+#
+# What it will never do: add a provider the preset did not already trust. A cheaper
+# provider outside the order is reported, never inserted - an automatic change must
+# not widen the trust boundary the operator set.
+- insert:
+    - id: ggwp-openrouter-manager
+      name: '@ggwp/dsh-openrouter-manager'
+      config:
+        # References, not secrets. The values are resolved through the Harness
+        # credentials service at call time, so no key is ever stored here.
+        # A management key can read /keys and /credits but cannot call models, so it
+        # may never replace the inference key.
+        credentialRef: OPENROUTER_API_KEY
+        managementCredentialRef: OPENROUTER_MANAGEMENT_API_KEY
+        # 15 minutes: frequent enough to notice a price change, rare enough that a
+        # panel left open costs a few requests per hour rather than per minute.
+        scanIntervalMs: 900000
+        modelsTtlMs: 21600000
+        endpointsTtlMs: 900000
+        timeoutMs: 20000
+        # Automatic switching is ON. The guards are what make it safe, not a disabled
+        # switch: a feature that is always off cannot be reviewed in practice.
+        allowApply: true
+        # The one preset this may rewrite. Empty means the feature is inert, so the
+        # scope of the write is a single named slug rather than "whatever is active".
+        autoSwitchPresetSlug: ggwp-deep-seek-v4-1-flash-1017
+        # A switch must save at least 10%: a price that wobbles must not move traffic.
+        priceMinSaving: 0.1
+        # The same cheaper order must win three polls in a row before anything is
+        # written, so a momentary price blip cannot trigger a permanent change.
+        priceMinStablePolls: 3
+        # Six hours between automatic changes to the same preset. A preset update
+        # appends a version and there is no rollback endpoint, so this is a one-way
+        # door and the cooldown is what keeps it rare.
+        priceCooldownMs: 21600000
+        # How long a price reading stays current. The panel shows the reading time next
+        # to every price so a decision is never made on a silently stale number.
+        priceTtlMs: 900000

@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a0d14"/>
+      <stop offset="50%" stop-color="#0e1320"/>
+      <stop offset="100%" stop-color="#080a0f"/>
+    </linearGradient>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="glow-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.0"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="30" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="420" rx="16" fill="url(#bg)"/>
+  <rect width="1200" height="420" rx="16" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1.5"/>
+
+  <!-- Subtle glow orb -->
+  <circle cx="200" cy="120" r="180" fill="url(#glow-grad)" filter="url(#glow)"/>
+
+  <!-- Grid decoration lines -->
+  <g stroke="rgba(255,255,255,0.03)" stroke-width="1">
+    <line x1="80" y1="0" x2="80" y2="420"/>
+    <line x1="280" y1="0" x2="280" y2="420"/>
+    <line x1="480" y1="0" x2="480" y2="420"/>
+    <line x1="680" y1="0" x2="680" y2="420"/>
+    <line x1="880" y1="0" x2="880" y2="420"/>
+    <line x1="1080" y1="0" x2="1080" y2="420"/>
+    <line x1="0" y1="80" x2="1200" y2="80"/>
+    <line x1="0" y1="200" x2="1200" y2="200"/>
+    <line x1="0" y1="320" x2="1200" y2="320"/>
+  </g>
+
+  <!-- Top Pill / Badge -->
+  <g transform="translate(80, 50)">
+    <rect width="210" height="28" rx="14" fill="rgba(56,189,248,0.12)" stroke="rgba(56,189,248,0.3)" stroke-width="1"/>
+    <circle cx="16" cy="14" r="4" fill="#38bdf8"/>
+    <text x="30" y="19" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#38bdf8" letter-spacing="1">OPENROUTER INTELLIGENCE</text>
+  </g>
+
+  <!-- Title -->
+  <text x="80" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Geist', sans-serif" font-size="52" font-weight="800" fill="#ffffff" letter-spacing="-1.5">
+    OpenRouter <tspan fill="url(#accent-grad)">Arbiter</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text x="80" y="190" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="400" fill="#94a3b8" letter-spacing="-0.3">
+    Universal Price Arbitrage, Prompt-Cache Analytics &amp; Dynamic Provider Routing
+  </text>
+
+  <!-- Feature Cards Row -->
+  <g transform="translate(80, 240)">
+    <!-- Card 1 -->
+    <g transform="translate(0, 0)">
+      <rect width="240" height="110" rx="10" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)"/>
+      <text x="18" y="36" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#38bdf8">🌐 Any Model</text>
+      <text x="18" y="62" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">DeepSeek, Claude, Llama 3,</text>
+      <text x="18" y="80" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Qwen, Mistral, OpenAI &amp; more</text>
+    </g>
+
+    <!-- Card 2 -->
+    <g transform="translate(260, 0)">
+      <rect width="240" height="110" rx="10" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)"/>
+      <text x="18" y="36" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#4ade80">⚡ Cache Arbitrage</text>
+      <text x="18" y="62" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Cold, Expected &amp; Warm</text>
+      <text x="18" y="80" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">prompt caching cost scoring</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(520, 0)">
+      <rect width="240" height="110" rx="10" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)"/>
+      <text x="18" y="36" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#c084fc">🎯 BigInt Precision</text>
+      <text x="18" y="62" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Exact 10⁻¹² USD math,</text>
+      <text x="18" y="80" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">safe sentinel -1 handling</text>
+    </g>
+
+    <!-- Card 4 -->
+    <g transform="translate(780, 0)">
+      <rect width="260" height="110" rx="10" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.08)"/>
+      <text x="18" y="36" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#fb923c">🛡 Anti-Flapping</text>
+      <text x="18" y="62" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Cooldowns, stability polls &amp;</text>
+      <text x="18" y="80" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">Hermes ::preview live UI</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,19 @@
+{
+  "name": "openrouter-arbiter-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Universal OpenRouter price arbitrage, prompt cache analytics, and provider routing engine.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test 'packages/core/test/*.test.mjs'",
+    "test:python": "python3 -m unittest discover -s python"
+  },
+  "workspaces": [
+    "packages/*",
+    "plugins/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

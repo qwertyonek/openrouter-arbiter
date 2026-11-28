@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openrouter-arbiter"
+version = "1.0.0"
+description = "Universal OpenRouter cost arbitrage, endpoint ranking, and cache-aware provider routing engine."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "qwertyonek" }
+]
+keywords = [
+    "openrouter",
+    "llm",
+    "cost-optimization",
+    "prompt-caching",
+    "routing",
+    "deepseek",
+    "claude",
+    "hermes-agent"
+]
+dependencies = []
+
+[project.scripts]
+openrouter-arbiter = "openrouter_arbiter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["openrouter_arbiter*"]

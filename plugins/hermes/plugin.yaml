@@ -1,0 +1,7 @@
+name: openrouter-manager
+version: 1.0.0
+description: "OpenRouter account intelligence, per-endpoint pricing, prompt caching analytics, and provider routing optimization for Hermes."
+author: qwertyonek
+kind: standalone
+provides_commands:
+  - openrouter

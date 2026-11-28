@@ -1,0 +1,27 @@
+# Serena transient files (NEVER ignore .serena/ as a whole)
+.serena/cache/
+.serena/project.local.yml
+.serena/logs/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# OS & Environment
+.DS_Store
+Thumbs.db
+.env
+.env.local
+*.tmp*

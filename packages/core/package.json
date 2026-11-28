@@ -1,0 +1,23 @@
+{
+  "name": "@openrouter-arbiter/core",
+  "version": "1.0.0",
+  "description": "High-precision financial arithmetic, cache-aware cost analysis, and provider routing engine for OpenRouter.",
+  "type": "module",
+  "main": "./lib/core/index.js",
+  "exports": {
+    ".": "./lib/core/index.js",
+    "./pricing": "./lib/core/pricing.js",
+    "./optimizer": "./lib/core/optimizer.js",
+    "./client": "./lib/core/openrouter-client.js",
+    "./tracker": "./lib/core/tracker.js",
+    "./autoswitch": "./lib/core/autoswitch.js",
+    "./price-watch": "./lib/core/price-watch.js"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

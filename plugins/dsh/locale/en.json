@@ -1,0 +1,4 @@
+{
+  "panel.label": "OpenRouter manager",
+  "panel.description": "Account balance, real per-endpoint prices, cache-aware cost comparison and a suggested fallback chain. Read-only."
+}
