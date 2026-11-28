@@ -136,8 +136,13 @@ function OpenRouterPage() {
 
 	const auth = data?.auth || {};
 	const omniroute = data?.omniroute || {};
-	const ranked = data?.ranked || [];
-	const recommendation = data?.recommendation || [];
+	const ranked = Array.isArray(data?.ranked) ? data.ranked : [];
+	const recommendationData = data?.recommendation || {};
+	const fallbackOrder = Array.isArray(recommendationData)
+		? recommendationData
+		: Array.isArray(recommendationData.order)
+		? recommendationData.order
+		: [];
 
 	const QUICK_MODELS = [
 		{ label: "DeepSeek Flash", id: "deepseek/deepseek-v4.1-flash-1017" },
@@ -156,7 +161,7 @@ function OpenRouterPage() {
 		const payload = JSON.stringify(
 			{
 				provider: {
-					order: recommendation,
+					order: fallbackOrder,
 					allow_fallbacks: true,
 					data_collection: "deny",
 				},
@@ -599,7 +604,7 @@ function OpenRouterPage() {
 																jsx("td", {
 																	className: "py-3 px-4",
 																	children:
-																		idx < recommendation.length ? (
+																		idx < fallbackOrder.length ? (
 																			jsx(Badge, {
 																				variant: "outline",
 																				className: cn(
@@ -640,7 +645,7 @@ function OpenRouterPage() {
 					jsxs("div", {
 						className: "flex flex-wrap items-center gap-2",
 						children: [
-							recommendation.map((name, i) =>
+							fallbackOrder.map((name, i) =>
 								jsxs(
 									"span",
 									{
