@@ -1,11 +1,13 @@
 # OpenRouter Arbiter (Core Architecture)
 
 ## Purpose & Scope
-OpenRouter Arbiter is an intelligent, high-precision price arbitrage, prompt-cache analytics, and dynamic provider routing engine for OpenRouter.
+OpenRouter Arbiter is an intelligent, high-precision price arbitrage, prompt-cache analytics, dynamic provider routing, and key provisioning engine for OpenRouter and OmniRoute Gateway.
 Works with ANY model in the OpenRouter catalog (DeepSeek, Claude, Llama 3.3, Qwen 2.5, Mistral, OpenAI, etc.) where multiple inference providers compete on cost, throughput, and cache discounts.
 
 ## Key Principles & Capabilities
-1. **Universal Model Coverage**: Evaluates real-time pricing across all endpoints serving any given model on OpenRouter (DeepInfra, Fireworks, Together, Chutes, Lepton, Wafer, Sail Research, etc.).
+1. **Universal Model Coverage & Full Catalogue Ranking**:
+   - Scores every provider serving any given model on OpenRouter (DeepInfra, Fireworks, Together, Chutes, Lepton, Wafer, Sail Research, etc.).
+   - Builds optimal 3-provider pipelines dynamically from the whole catalog, ranked by expected workload cost, latency percentiles (`p50`), throughput, and uptime (>=95% floor).
 2. **Integer Financial Precision (Pico-dollars)**:
    - Eliminates IEEE-754 double precision loss.
    - All monetary calculations are performed in integer picodollars (1e-12 USD).
@@ -15,16 +17,20 @@ Works with ANY model in the OpenRouter catalog (DeepSeek, Claude, Llama 3.3, Qwe
    - Properly accounts for `input_cache_read` discounts and `input_cache_write` surcharges.
 4. **Stability Guards & Anti-Flapping**:
    - Requires $N$ consecutive polls with the same winning provider order before recommending a switch.
-   - Enforces a minimum savings threshold (e.g. >= 10%) and cooldown periods.
-5. **Multi-Platform Integration**:
-   - **Hermes Agent Plugin**: Slash command `/openrouter`, CLI `hermes openrouter`, and native desktop HTML preview widget (`::preview`).
-   - **OmniRoute Gateway**: Dynamic provider order injection for proxy combos.
-   - **DeepSeek Harness (DSH)**: Cordis plugin with sidebar integration.
-   - **Standalone Node & Python Library / CLI**.
+   - 30-minute cooldown bounds writes to 48/day without arbitrary percentage floors (`minSaving: 0`).
+5. **Key Provisioning & Balance Architecture**:
+   - Supports dual-key model:
+     - `Inference Key` (`OPENROUTER_API_KEY`): Used for completions and key-level usage via `/api/v1/auth/key`.
+     - `Management Key` (`OPENROUTER_MANAGEMENT_KEY`): Required for account balance (`/api/v1/credits`) and automated key creation (`POST /api/v1/keys`).
+   - UI provides interactive credential management and 1-click scoped key generation with custom spending limits.
+6. **OmniRoute Gateway Integration**:
+   - Real-time probe and route sync with the OmniRoute Gateway on Proxmox CT 114 (`192.168.1.113:20128`).
+7. **Event Journal & Token Analytics**:
+   - Append-only persisted journal keeping up to 300 actionable events (`price-read`, `switch-written`, `switch-declined`, `cooldown`, `key-created`, `credential-updated`, `omniroute-sync`).
 
 ## Structure
 - `python/`: Python package (`openrouter_arbiter`), CLI, Hermes plugin integration.
-- `packages/core/`: Node.js ESM core (`lib/core/` + 197 unit tests).
+- `packages/core/`: Node.js ESM core (`lib/core/` + 219 unit tests).
 - `plugins/hermes/`: Native Hermes agent plugin bundle.
-- `plugins/dsh/`: DeepSeek Harness Cordis plugin.
+- `plugins/dsh/`: DeepSeek Harness Cordis plugin with interactive credentials & gateway controls.
 - `widget/`: Interactive standalone & embedded dashboard.

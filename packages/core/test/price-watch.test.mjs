@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  PRICE_CHECK_DEFAULTS, scoreEndpoints, compareOrderPrice, decidePriceSwitch,
+  PRICE_CHECK_DEFAULTS, decidePriceSwitch,
   buildPriceSwitchBody, priceFreshness,
 } from '../lib/core/price-watch.js'
 
@@ -36,69 +36,6 @@ const endpoint = (provider, prompt, completion) => ({
   pricing: { prompt, completion },
 })
 
-test('scoreEndpoints orders trusted providers cheapest first', () => {
-  const scored = scoreEndpoints({
-    profile: PROFILE,
-    endpoints: [endpoint('expensive', '0.000004', '0.000016'), endpoint('cheap', '0.0000005', '0.000002')],
-    currentOrder: ['expensive', 'cheap'],
-  })
-  assert.deepEqual(scored.proposedOrder, ['cheap', 'expensive'])
-})
-
-test('an untrusted cheaper provider is REPORTED, never inserted', () => {
-  // This is the trust boundary. Inserting a provider the preset never approved would
-  // change what the operator agreed to, as a side effect of a price check.
-  const scored = scoreEndpoints({
-    profile: PROFILE,
-    endpoints: [endpoint('trusted', '0.000004', '0.000016'), endpoint('outsider', '0.0000001', '0.0000001')],
-    currentOrder: ['trusted'],
-  })
-  assert.deepEqual(scored.proposedOrder, ['trusted'], 'the order must not gain a provider')
-  assert.equal(scored.cheaperOutside.length, 1)
-  assert.equal(scored.cheaperOutside[0].provider, 'outsider')
-})
-
-test('every trusted provider survives, even an unpriced one', () => {
-  // Dropping a provider narrows the fallback set - a real regression hiding inside a
-  // cost optimisation.
-  const unpriced = { provider_name: 'unknown-price', pricing: null }
-  const scored = scoreEndpoints({
-    profile: PROFILE,
-    endpoints: [unpriced, endpoint('priced', '0.000001', '0.000002')],
-    currentOrder: ['unknown-price', 'priced'],
-  })
-  assert.deepEqual(scored.proposedOrder, ['priced', 'unknown-price'])
-  assert.equal(scored.scored.find(row => row.provider === 'unknown-price').priced, false)
-})
-
-test('an unpriced endpoint never sorts above a priced one', () => {
-  // null is not zero. Treating a missing price as free would put the unknown first.
-  const scored = scoreEndpoints({
-    profile: PROFILE,
-    endpoints: [{ provider_name: 'no-price', pricing: null }, endpoint('has-price', '0.000001', '0.000002')],
-    currentOrder: ['no-price', 'has-price'],
-  })
-  assert.equal(scored.proposedOrder[0], 'has-price')
-})
-
-test('compareOrderPrice computes the saving as a share', () => {
-  const scored = [
-    { provider: 'a', pico: 1000n, priced: true, exact: true },
-    { provider: 'b', pico: 500n, priced: true, exact: true },
-  ]
-  const comparison = compareOrderPrice({ scored, currentOrder: ['a'], proposedOrder: ['b'] })
-  assert.equal(comparison.comparable, true)
-  assert.equal(comparison.savingPico, 500n)
-  assert.equal(comparison.savingShare, 0.5)
-})
-
-test('comparison is impossible without a priced provider on both sides', () => {
-  const scored = [{ provider: 'a', pico: null, priced: false, exact: false }]
-  const comparison = compareOrderPrice({ scored, currentOrder: ['a'], proposedOrder: ['b'] })
-  assert.equal(comparison.comparable, false)
-  assert.match(comparison.reason, /no priced provider/)
-})
-
 test('decidePriceSwitch refuses an identical order without pretending it is a saving', () => {
   const decision = decidePriceSwitch({
     comparison: { comparable: true, savingPico: 0n, savingShare: 0 },
@@ -108,14 +45,26 @@ test('decidePriceSwitch refuses an identical order without pretending it is a sa
   assert.match(decision.reason, /already first/)
 })
 
-test('decidePriceSwitch demands a real margin, not noise', () => {
-  // 3% is inside the threshold: a price that wobbles must not move traffic.
+test('decidePriceSwitch adopts any real saving, however small', () => {
+  // The 10% floor was removed: savingPico is exact BigInt picodollars, so a share
+  // threshold could only reject savings that were genuinely cheaper. 3% is real.
   const decision = decidePriceSwitch({
     comparison: { comparable: true, savingPico: 30n, savingShare: 0.03 },
     identical: false, stablePolls: 99, lastChangedAt: 0, now: 10_000_000,
   })
+  assert.equal(decision.switch, true)
+  assert.match(decision.reason, /cheaper by 3\.0%/)
+})
+
+test('decidePriceSwitch honours a floor when one is configured', () => {
+  // The floor still exists as an opt-in, because an operator may want a margin.
+  const decision = decidePriceSwitch({
+    comparison: { comparable: true, savingPico: 30n, savingShare: 0.03 },
+    identical: false, stablePolls: 99, lastChangedAt: 0, now: 10_000_000,
+    options: { minSaving: 0.1 },
+  })
   assert.equal(decision.switch, false)
-  assert.match(decision.reason, /below the 10%/)
+  assert.match(decision.reason, /floor/)
 })
 
 test('decidePriceSwitch demands stability across polls', () => {
@@ -182,8 +131,10 @@ test('priceFreshness marks a reading stale past its ttl', () => {
   assert.equal(priceFreshness(now - 16 * 60 * 1000, now, 15 * 60 * 1000).stale, true)
 })
 
-test('the defaults are conservative on purpose', () => {
-  assert.equal(PRICE_CHECK_DEFAULTS.minSaving, 0.10)
+test('the defaults guard against wobble, not against small savings', () => {
+  // No percentage floor by default: exact BigInt comparison already decides
+  // "cheaper", and a share threshold only suppressed real savings.
+  assert.equal(PRICE_CHECK_DEFAULTS.minSaving, 0)
   assert.equal(PRICE_CHECK_DEFAULTS.minStablePolls, 3)
-  assert.equal(PRICE_CHECK_DEFAULTS.cooldownMs, 6 * 60 * 60 * 1000)
+  assert.equal(PRICE_CHECK_DEFAULTS.cooldownMs, 30 * 60 * 1000)
 })

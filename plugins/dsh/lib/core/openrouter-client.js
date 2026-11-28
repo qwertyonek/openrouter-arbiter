@@ -244,6 +244,30 @@ export function createOpenRouterClient({
       return request(`/keys?offset=${offset}`, { key, signal })
     },
 
+    /**
+     * POST /keys - create a managed API key. Requires a management key.
+     *
+     * @param {object} params
+     * @param {string} params.key - management key.
+     * @param {string} params.name - human label for the key.
+     * @param {number|null} [params.limit] - optional credit limit in USD.
+     * @param {boolean} [params.includeByok] - whether BYOK spend counts towards limit.
+     * @returns {Promise<object>} API response containing { data: { key, name, limit, ... } }
+     */
+    async createKey({ key, name, limit = null, includeByok = false, signal } = {}) {
+      const body = { name }
+      if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) body.limit = limit
+      if (typeof includeByok === 'boolean') body.include_byok_in_limit = includeByok
+      return request('/keys', { key, signal, method: 'POST', body })
+    },
+
+    /**
+     * DELETE /keys/{hash} - revoke a managed key. Requires a management key.
+     */
+    async deleteKey({ key, hash, signal } = {}) {
+      return request(`/keys/${encodePath(String(hash))}`, { key, signal, method: 'DELETE' })
+    },
+
     /** GET /activity - daily usage for the trailing window. Requires a key. */
     async activity({ key, signal } = {}) {
       return request('/activity', { key, signal })

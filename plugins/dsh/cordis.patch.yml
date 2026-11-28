@@ -30,15 +30,20 @@
         # The one preset this may rewrite. Empty means the feature is inert, so the
         # scope of the write is a single named slug rather than "whatever is active".
         autoSwitchPresetSlug: ggwp-deep-seek-v4-1-flash-1017
-        # A switch must save at least 10%: a price that wobbles must not move traffic.
-        priceMinSaving: 0.1
+        # No percentage floor: if the ranked pipeline is genuinely cheaper, it is
+        # adopted. Costs are exact BigInt picodollars, so "cheaper" needs no
+        # tolerance; a percentage threshold only suppressed real savings (0.2% on
+        # this model, indefinitely). Wobble is handled by priceMinStablePolls and
+        # priceCooldownMs below, which is a different risk from a small saving.
+        priceMinSaving: 0
         # The same cheaper order must win three polls in a row before anything is
         # written, so a momentary price blip cannot trigger a permanent change.
         priceMinStablePolls: 3
-        # Six hours between automatic changes to the same preset. A preset update
-        # appends a version and there is no rollback endpoint, so this is a one-way
-        # door and the cooldown is what keeps it rare.
-        priceCooldownMs: 21600000
+        # Thirty minutes between automatic changes to the same preset. A preset
+        # update appends a version and there is no rollback endpoint, so this is a
+        # one-way door; the cooldown is what bounds it to 48 writes a day rather
+        # than one per poll.
+        priceCooldownMs: 1800000
         # How long a price reading stays current. The panel shows the reading time next
         # to every price so a decision is never made on a silently stale number.
         priceTtlMs: 900000

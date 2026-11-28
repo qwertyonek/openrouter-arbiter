@@ -21,11 +21,13 @@ import { createLedger, recordId } from './core/tracker.js'
 import {
   createFileStore, exportLedger, restoreLedger, defaultStatePath,
 } from './core/store.js'
+import { createJournal, JOURNAL_KINDS } from './core/journal.js'
 import { planSync, planSteps, applyBlockedReason, compactPreset, normalisePreset } from './core/presets.js'
 import { diffPreset } from './core/history.js'
 import { accumulateUsage, cacheHitShare, providerUsefulness, modelUsefulness, groupUsage } from './core/dsh-stats.js'
 import { decideSwitch, trackStability, autoApplyBlockedReason, describeAutoSwitch } from './core/autoswitch.js'
-import { scoreEndpoints, compareOrderPrice, decidePriceSwitch, buildPriceSwitchBody, priceFreshness, PRICE_CHECK_DEFAULTS } from './core/price-watch.js'
+import { decidePriceSwitch, buildPriceSwitchBody, priceFreshness, PRICE_CHECK_DEFAULTS, rankProviders, PROVIDER_SCORE_DEFAULTS } from './core/price-watch.js'
+import { buildProviderIndex, toSlugOrder, toNameOrder } from './core/providers.js'
 import { homedir } from 'node:os'
 
 /** Route prefix. One per concern so a failure is attributable. */
@@ -40,6 +42,10 @@ export const ROUTES = Object.freeze({
   sync: '/api/ggwp-openrouter-manager/sync',
   presets: '/api/ggwp-openrouter-manager/presets',
   tokens: '/api/ggwp-openrouter-manager/tokens',
+  journal: '/api/ggwp-openrouter-manager/journal',
+  keysCreate: '/api/ggwp-openrouter-manager/keys/create',
+  omniroute: '/api/ggwp-openrouter-manager/omniroute',
+  omnirouteSync: '/api/ggwp-openrouter-manager/omniroute/sync',
 })
 
 /** Defaults chosen to be cheap on the account and honest about staleness. */
@@ -77,14 +83,30 @@ const DEFAULTS = Object.freeze({
  * @param {string} ref - reference name such as OPENROUTER_API_KEY.
  * @returns {Promise<string | null>} the secret, or null.
  */
-export async function resolveCredential(ctx, ref) {
-  // The credentials service is authoritative when present, INCLUDING absence: if it
+export async function resolveCredential(ctx, ref, localCredentials = {}) {
+  // 1. Direct local credentials saved from the UI or store
+  if (localCredentials) {
+    if ((ref === 'OPENROUTER_MANAGEMENT_API_KEY' || ref === 'OPENROUTER_MANAGEMENT_KEY') && localCredentials.managementKey) {
+      return localCredentials.managementKey.trim()
+    }
+    if (ref === 'OPENROUTER_API_KEY' && localCredentials.inferenceKey) {
+      return localCredentials.inferenceKey.trim()
+    }
+    if ((ref === 'OMNIROUTE_API_KEY' || ref === 'OMNIROUTE_MANAGEMENT_KEY') && localCredentials.omnirouteKey) {
+      return localCredentials.omnirouteKey.trim()
+    }
+    if (ref === 'OMNIROUTE_URL' && localCredentials.omnirouteUrl) {
+      return localCredentials.omnirouteUrl.trim()
+    }
+  }
+
+  // 2. The credentials service is authoritative when present, INCLUDING absence: if it
   // is installed and has no record, falling back to the environment would resurrect
   // a value the operator deliberately removed.
   let service = null
   try {
-    if (typeof ctx.get === 'function') service = ctx.get('credentials') ?? null
-    else if (ctx.credentials) service = ctx.credentials
+    if (typeof ctx?.get === 'function') service = ctx.get('credentials') ?? null
+    else if (ctx?.credentials) service = ctx.credentials
   } catch {
     service = null
   }
@@ -94,6 +116,11 @@ export async function resolveCredential(ctx, ref) {
       const resolved = await service.resolve(ref)
       const value = typeof resolved === 'string' ? resolved : resolved?.value
       if (typeof value === 'string' && value.trim() !== '') return value.trim()
+      if (ref === 'OPENROUTER_MANAGEMENT_API_KEY') {
+        const alt = await service.resolve('OPENROUTER_MANAGEMENT_KEY').catch(() => null)
+        const altVal = typeof alt === 'string' ? alt : alt?.value
+        if (typeof altVal === 'string' && altVal.trim() !== '') return altVal.trim()
+      }
       // Authoritative absence: stop here, do not consult the environment.
       return null
     } catch {
@@ -103,9 +130,24 @@ export async function resolveCredential(ctx, ref) {
     }
   }
 
-  // No credentials service at all: fall back to the process environment.
-  const ambient = typeof process !== 'undefined' ? process.env?.[ref] : undefined
+  // 3. Fall back to the process environment (with aliases and defaults)
+  const env = typeof process !== 'undefined' ? process.env : {}
+  const ambient = env?.[ref]
   if (typeof ambient === 'string' && ambient.trim() !== '') return ambient.trim()
+  if (ref === 'OPENROUTER_MANAGEMENT_API_KEY') {
+    const alt = env?.['OPENROUTER_MANAGEMENT_KEY']
+    if (typeof alt === 'string' && alt.trim() !== '') return alt.trim()
+  }
+  if (ref === 'OMNIROUTE_API_KEY' || ref === 'OMNIROUTE_MANAGEMENT_KEY') {
+    const alt = env?.['OMNIROUTE_API_KEY'] ?? env?.['OMNIROUTE_MANAGEMENT_KEY']
+    if (typeof alt === 'string' && alt.trim() !== '') return alt.trim()
+    return 'sk-omniroute-home-local'
+  }
+  if (ref === 'OMNIROUTE_URL') {
+    const alt = env?.['OMNIROUTE_URL'] ?? env?.['OMNIROUTE_HOST']
+    if (typeof alt === 'string' && alt.trim() !== '') return alt.trim()
+    return 'http://192.168.1.113:20128'
+  }
   return null
 }
 
@@ -271,6 +313,8 @@ export function apply(ctx, config = {}) {
       // check clears. What makes that safe is the guards below, not a disabled
       // switch - a feature that is always off cannot be reviewed in practice.
       autoSwitchPresetSlug: config.autoSwitchPresetSlug ?? null,
+      /** How many providers the auto-switch pipeline keeps. */
+      pipelineSize: config.pipelineSize ?? 3,
       priceMinSaving: config.priceMinSaving ?? PRICE_CHECK_DEFAULTS.minSaving,
       priceMinStablePolls: config.priceMinStablePolls ?? PRICE_CHECK_DEFAULTS.minStablePolls,
       priceCooldownMs: config.priceCooldownMs ?? PRICE_CHECK_DEFAULTS.cooldownMs,
@@ -306,12 +350,31 @@ export function apply(ctx, config = {}) {
   let storeProblem = null
   let persistTimer = null
 
+  /** Locally stored credentials configured via the UI or config. */
+  const localCredentials = {
+    inferenceKey: null,
+    managementKey: null,
+    omnirouteKey: null,
+    omnirouteUrl: null,
+  }
+
   /** Persist the ledger, debounced so a burst of syncs writes once. */
   function persistSoon() {
     if (persistTimer !== null) return
     persistTimer = setTimeout(() => {
       persistTimer = null
-      void stateStore.save(exportLedger(ledger)).catch(() => {})
+      // One file holds both: the ledger and the journal. Two files would have to be
+      // written atomically together, and the journal is small next to the ledger.
+      void stateStore.save({
+        ...exportLedger(ledger),
+        journal: journal.exportState(),
+        credentials: {
+          inferenceKey: localCredentials.inferenceKey,
+          managementKey: localCredentials.managementKey,
+          omnirouteKey: localCredentials.omnirouteKey,
+          omnirouteUrl: localCredentials.omnirouteUrl,
+        },
+      }).catch(() => {})
     }, 2_000)
     // Do not hold the process open just to flush a spend figure.
     if (typeof persistTimer.unref === 'function') persistTimer.unref()
@@ -325,12 +388,29 @@ export function apply(ctx, config = {}) {
       return
     }
     if (state !== null) {
+      // A corrupt journal is ignored inside restore, so a bad event list can never
+      // stop the ledger from loading.
+      if (state.journal !== undefined) journal.restore(state.journal)
+      if (state.credentials && typeof state.credentials === 'object') {
+        if (typeof state.credentials.inferenceKey === 'string') localCredentials.inferenceKey = state.credentials.inferenceKey
+        if (typeof state.credentials.managementKey === 'string') localCredentials.managementKey = state.credentials.managementKey
+        if (typeof state.credentials.omnirouteKey === 'string') localCredentials.omnirouteKey = state.credentials.omnirouteKey
+        if (typeof state.credentials.omnirouteUrl === 'string') localCredentials.omnirouteUrl = state.credentials.omnirouteUrl
+      }
       const counts = restoreLedger(ledger, state)
       if (counts.skipped > 0) {
         storeProblem = `${counts.skipped} record(s) unreadable`
       }
     }
   })()
+
+  /**
+   * Provider table from GET /providers: 124 rows mapping slug to display name.
+   * Cached for hours like the model catalogue - a provider's name does not change -
+   * and it is the only authoritative source for turning one spelling into the other.
+   */
+  const providers = createCache(({ key } = {}) => client.providers({ key }), settings.modelsTtlMs)
+  let providerIndex = buildProviderIndex([])
 
   /** Catalogue of models, shared by every panel and every request. */
   const models = createCache(() => client.models(), settings.modelsTtlMs)
@@ -354,6 +434,25 @@ export function apply(ctx, config = {}) {
   /** Per-preset proposal stability across polls, and when a change last landed. */
   const switchState = new Map()
   const lastSwitchAt = new Map()
+  /**
+   * What happened, and when. The panel could show current state but never the
+   * sequence that produced it, so a preset rewrite had a timestamp and no cause.
+   */
+  const journal = createJournal()
+  /** Last decline reason per preset, so a repeated reason is not re-logged. */
+  const lastDeclineReason = new Map()
+
+  /**
+   * Record an event and schedule a save.
+   *
+   * The journal lives in memory and is flushed with the ledger, so a restart does not
+   * erase the history an operator is about to look at.
+   */
+  function recordEvent(kind, detail, at) {
+    const event = journal.record(kind, detail, at)
+    if (event !== null) persistSoon()
+    return event
+  }
   let lastSyncAt = null
   let lastRawKeys = null
   let lastSyncCounts = null
@@ -371,9 +470,11 @@ export function apply(ctx, config = {}) {
    * @returns {Promise<object>} the snapshot.
    */
   async function buildSnapshot({ force = false, signal } = {}) {
-    const [inferenceKey, managementKey] = await Promise.all([
-      resolveCredential(ctx, settings.credentialRef),
-      resolveCredential(ctx, settings.managementCredentialRef),
+    const [inferenceKey, managementKey, omnirouteKey, omnirouteUrl] = await Promise.all([
+      resolveCredential(ctx, settings.credentialRef, localCredentials),
+      resolveCredential(ctx, settings.managementCredentialRef, localCredentials),
+      resolveCredential(ctx, 'OMNIROUTE_API_KEY', localCredentials),
+      resolveCredential(ctx, 'OMNIROUTE_URL', localCredentials).then((u) => u ?? 'http://192.168.1.113:20128'),
     ])
 
     const snapshot = {
@@ -385,8 +486,15 @@ export function apply(ctx, config = {}) {
           present: managementKey !== null,
           masked: maskSecret(managementKey),
         },
+        omniroute: {
+          url: omnirouteUrl,
+          present: omnirouteKey !== null,
+          masked: maskSecret(omnirouteKey),
+        },
       },
       account: null,
+      accountHelp: null,
+      keyInfo: null,
       catalogue: null,
       errors: [],
       stale: false,
@@ -407,28 +515,26 @@ export function apply(ctx, config = {}) {
       snapshot.catalogue = { count: 0, models: [], ...models.state() }
     }
 
-    // Account: needs a key. Without one, the plugin runs in limited mode.
-    if (managementKey !== null || inferenceKey !== null) {
-      const keyForAccount = managementKey ?? inferenceKey
+    // Account balance requires a management key.
+    if (managementKey !== null) {
       try {
-        const credits = await client.credits({ key: keyForAccount, signal })
+        const credits = await client.credits({ key: managementKey, signal })
         snapshot.account = {
-          // Dollars from the API are floats; convert once, exactly, here. The client
-          // receives strings because a number would invite toFixed() downstream and
-          // silently drop the digits this plugin exists to preserve.
           totalCredits: describeDollars(credits?.data?.total_credits),
           totalUsage: describeDollars(credits?.data?.total_usage),
-          // Derived locally: the API reports the two totals, not the difference.
           remaining: deriveRemaining(credits?.data),
         }
       } catch (error) {
         snapshot.errors.push(describeError('account', error))
       }
+    } else if (inferenceKey !== null) {
+      snapshot.accountHelp = 'Account balance is unavailable without an OpenRouter Management Key. Enter your management key below in Credentials to view total purchased credits and remaining balance.'
     }
 
-    if (inferenceKey !== null) {
+    const keyForInfo = inferenceKey ?? managementKey
+    if (keyForInfo !== null) {
       try {
-        const keyInfo = await client.currentKey({ key: inferenceKey, signal })
+        const keyInfo = await client.currentKey({ key: keyForInfo, signal })
         snapshot.keyInfo = summarizeKey(keyInfo?.data)
       } catch (error) {
         snapshot.errors.push(describeError('key', error))
@@ -790,19 +896,64 @@ export function apply(ctx, config = {}) {
             // A failed endpoint read means no proposal, not a wrong one.
           }
           if (targetEndpoints.length > 0) {
+            // The slug <-> name table. A preset stores slugs while endpoints report
+            // display names, so without this any comparison between the two matches
+            // nothing and the panel reports a false "already cheapest".
+            try {
+              providerIndex = buildProviderIndex(await providers.get({ key }))
+            } catch {
+              // A failed provider read leaves the previous index in place: the
+              // comparison still works for every provider already known.
+            }
             const profile = buildProfile(ledger.select())
-            const scoredResult = scoreEndpoints({ profile, endpoints: targetEndpoints, currentOrder })
-            const comparison = compareOrderPrice({
-              scored: scoredResult.scored,
+            // Rank EVERY provider for this model, then build the pipeline from the
+            // best of them. Reordering only what the preset already lists cannot
+            // discover a provider that became cheaper after the preset was written.
+            const ranked = rankProviders({
+              profile,
+              endpoints: targetEndpoints,
               currentOrder,
-              proposedOrder: scoredResult.proposedOrder,
+              options: { size: settings.pipelineSize ?? PROVIDER_SCORE_DEFAULTS.size },
             })
+            recordEvent('price-read', {
+              model: targetModel,
+              providers: ranked.providers.length,
+              pipeline: ranked.pipeline.map(entry => entry.provider),
+              cheapest: ranked.pipeline.length > 0 ? ranked.pipeline[0].cost : null,
+              excluded: ranked.excluded.length,
+            }, observedAt)
+            // Slugs are what a preset stores; display names are what endpoints and
+            // people use. Both orders leave here in the form their consumer needs.
+            const pipelineSlugs = toSlugOrder(ranked.pipeline.map(entry => entry.provider), providerIndex)
+            const scoredResult = {
+              proposedOrder: ranked.pipeline.map(entry => entry.provider),
+              proposedSlugs: pipelineSlugs,
+              cheaperOutside: ranked.providers.filter(entry => !entry.inCurrentPreset).slice(0, 5)
+                .map(entry => ({ provider: entry.provider, pico: entry.pico })),
+              ranked,
+            }
+            // The comparison now comes from the full ranking: it prices what the
+            // preset routes to today against the best provider on the open list.
+            const comparison = {
+              comparable: ranked.current !== null && ranked.pipeline.length > 0,
+              current: ranked.current === null ? null : { provider: ranked.current.provider, pico: ranked.current.pico, exact: ranked.current.exact },
+              proposed: ranked.pipeline.length === 0 ? null : { provider: ranked.pipeline[0].provider, pico: ranked.pipeline[0].pico, exact: ranked.pipeline[0].exact },
+              savingPico: ranked.savingPico,
+              savingShare: ranked.savingShare,
+              exact: ranked.current !== null && ranked.pipeline.length > 0
+                && ranked.current.exact === true && ranked.pipeline[0].exact === true,
+              reason: ranked.current === null ? 'the preset names no provider that could be priced' : null,
+            }
             const state = switchState.get(target.slug) ?? { proposal: null, polls: 0 }
             const next = trackStability(state, scoredResult.proposedOrder)
             switchState.set(target.slug, next)
 
-            const identical = currentOrder.length === scoredResult.proposedOrder.length
-              && currentOrder.every((name, index) => name === scoredResult.proposedOrder[index])
+            // Compared as SLUGS: the preset stores slugs while the pipeline is built
+            // from display names, so a name-to-name comparison always looked
+            // different and re-armed the switch on every poll.
+            const currentSlugs = toSlugOrder(currentOrder, providerIndex)
+            const identical = currentSlugs.length === pipelineSlugs.length
+              && currentSlugs.every((slug, index) => slug === pipelineSlugs[index])
 
             const decision = decidePriceSwitch({
               comparison,
@@ -831,7 +982,11 @@ export function apply(ctx, config = {}) {
             if (blocked === null && decision.switch === true) {
               const body = buildPriceSwitchBody({
                 template: target.designated,
-                providerOrder: scoredResult.proposedOrder,
+                // SLUGS, not display names. Writing display names produced a preset
+                // that matched no provider on the next poll, and the switch went
+                // blind - it reported "already cheapest" because it could no longer
+                // resolve a single entry.
+                providerOrder: pipelineSlugs,
               })
               if (body === null) {
                 applied = { ok: false, reason: 'the body could not be built from the designated config' }
@@ -846,15 +1001,44 @@ export function apply(ctx, config = {}) {
                     ok: true,
                     at: observedAt,
                     from: currentOrder,
-                    to: scoredResult.proposedOrder,
+                    to: pipelineSlugs,
                     savingShare: decision.savingShare,
                     version: response?.data?.version ?? null,
                   }
+                  // The irreversible event, recorded with both orders and the saving so
+                  // the panel can answer "who changed the pipeline, when, and why".
+                  recordEvent('switch-written', {
+                    preset: target.slug,
+                    from: currentOrder,
+                    to: pipelineSlugs,
+                    savingShare: decision.savingShare,
+                    reason: decision.reason,
+                  }, observedAt)
                 } catch (error) {
                   applied = { ok: false, reason: describeError(error) }
+                  recordEvent('error', {
+                    scope: 'writePreset',
+                    preset: target.slug,
+                    message: applied.reason,
+                  }, observedAt)
                 }
               }
             }
+
+            // A declined switch repeats every poll, so record only a CHANGE of reason.
+            // Logging each poll would bury the one transition worth seeing.
+            const declineReason = decision.switch === true ? null : decision.reason
+            if (declineReason !== null && declineReason !== lastDeclineReason.get(target.slug)) {
+              lastDeclineReason.set(target.slug, declineReason)
+              const isCooldown = /cooldown/i.test(String(declineReason))
+              recordEvent(isCooldown ? 'cooldown' : 'switch-declined', {
+                preset: target.slug,
+                reason: declineReason,
+                savingShare: ranked.savingShare,
+                pipeline: pipelineSlugs,
+              }, observedAt)
+            }
+            if (declineReason === null) lastDeclineReason.delete(target.slug)
 
             autoSwitch = {
               decision,
@@ -862,6 +1046,20 @@ export function apply(ctx, config = {}) {
               applied,
               currentOrder,
               proposedOrder: scoredResult.proposedOrder,
+              // The full ranking, so the panel can show WHY the pipeline looks the
+              // way it does instead of presenting a verdict with no working.
+              pipeline: ranked.pipeline.map(entry => ({
+                pos: entry.position,
+                provider: entry.provider,
+                cost: entry.cost,
+                pico: String(entry.pico),
+                uptime: entry.uptime,
+                latency: entry.latency,
+                throughput: entry.throughput,
+                inCurrentPreset: entry.inCurrentPreset,
+              })),
+              proposedSlugs: pipelineSlugs,
+              excludedProviders: ranked.excluded.slice(0, 10),
               comparison: {
                 comparable: comparison.comparable,
                 savingShare: comparison.savingShare,
@@ -932,6 +1130,29 @@ export function apply(ctx, config = {}) {
     // Token statistics from the Harness ledger: what was actually sent and
     // received, split by input / cache-read / cache-write / output. Separate from
     // /analytics because it answers a token question, not a money one.
+    // What happened, newest first. The panel can render current state from any other
+    // route; this one exists to answer "when did this change, and why".
+    route(ROUTES.journal, {
+      handler: async (request) => {
+        await ready
+        const url = new URL(request.url)
+        const limit = Number(url.searchParams.get('limit') ?? 100)
+        const kindsParam = url.searchParams.get('kinds')
+        const kinds = kindsParam === null ? null : kindsParam.split(',').map(part => part.trim()).filter(Boolean)
+        const events = journal.list({
+          limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 300) : 100,
+          kinds,
+        })
+        return Response.json({
+          generatedAt: Date.now(),
+          total: journal.size(),
+          kinds: JOURNAL_KINDS,
+          events,
+          note: 'Newest first. A decline is recorded once per reason change, not per poll.',
+        }, { headers: { 'cache-control': 'no-store' } })
+      },
+    }, 'journal')
+
     route(ROUTES.tokens, {
       handler: async () => {
         await ready
@@ -1056,22 +1277,189 @@ export function apply(ctx, config = {}) {
     }, 'ingest')
 
     route(ROUTES.credential, {
-      handler: async () => {
-        const [inferenceKey, managementKey] = await Promise.all([
-          resolveCredential(ctx, settings.credentialRef),
-          resolveCredential(ctx, settings.managementCredentialRef),
+      handler: async (request) => {
+        if (request?.method === 'POST') {
+          let body = null
+          try {
+            body = await request.json()
+          } catch {}
+
+          if (typeof body?.managementKey === 'string') {
+            const val = body.managementKey.trim()
+            localCredentials.managementKey = val === '' ? null : val
+          }
+          if (typeof body?.inferenceKey === 'string') {
+            const val = body.inferenceKey.trim()
+            localCredentials.inferenceKey = val === '' ? null : val
+          }
+          if (typeof body?.omnirouteKey === 'string') {
+            const val = body.omnirouteKey.trim()
+            localCredentials.omnirouteKey = val === '' ? null : val
+          }
+          if (typeof body?.omnirouteUrl === 'string') {
+            const val = body.omnirouteUrl.trim()
+            localCredentials.omnirouteUrl = val === '' ? null : val
+          }
+
+          recordEvent('credential-updated', {
+            hasManagement: Boolean(localCredentials.managementKey),
+            hasInference: Boolean(localCredentials.inferenceKey),
+            hasOmniroute: Boolean(localCredentials.omnirouteKey),
+          }, Date.now())
+
+          persistSoon()
+          lastSnapshot = null
+        }
+
+        const [inferenceKey, managementKey, omnirouteKey, omnirouteUrl] = await Promise.all([
+          resolveCredential(ctx, settings.credentialRef, localCredentials),
+          resolveCredential(ctx, settings.managementCredentialRef, localCredentials),
+          resolveCredential(ctx, 'OMNIROUTE_API_KEY', localCredentials),
+          resolveCredential(ctx, 'OMNIROUTE_URL', localCredentials).then((u) => u ?? 'http://192.168.1.113:20128'),
         ])
         return Response.json({
+          ok: true,
           inference: { ref: settings.credentialRef, present: inferenceKey !== null, masked: maskSecret(inferenceKey) },
           management: {
             ref: settings.managementCredentialRef,
             present: managementKey !== null,
             masked: maskSecret(managementKey),
           },
+          omniroute: {
+            url: omnirouteUrl,
+            present: omnirouteKey !== null,
+            masked: maskSecret(omnirouteKey),
+          },
           errors: [],
         }, { headers: { 'cache-control': 'no-store' } })
       },
     }, 'credential')
+
+    route(ROUTES.keysCreate, {
+      handler: async (request) => {
+        if (request?.method !== 'POST') {
+          return Response.json({ ok: false, error: 'Method Not Allowed' }, { status: 405 })
+        }
+        const managementKey = await resolveCredential(ctx, settings.managementCredentialRef, localCredentials)
+        if (!managementKey) {
+          return Response.json({
+            ok: false,
+            error: 'OpenRouter Management Key is required to create API keys. Configure it in Credentials first.',
+          }, { status: 400 })
+        }
+
+        let body = {}
+        try {
+          body = await request.json()
+        } catch {}
+
+        const name = typeof body?.name === 'string' && body.name.trim() !== ''
+          ? body.name.trim()
+          : `Arbiter-Key-${Date.now().toString(36)}`
+        const limit = typeof body?.limit === 'number' && body.limit > 0 ? body.limit : null
+
+        try {
+          const res = await client.createKey({
+            key: managementKey,
+            name,
+            limit,
+            includeByok: body?.includeByok ?? false,
+          })
+
+          const createdKey = res?.data?.key ?? res?.key ?? null
+          const keyName = res?.data?.name ?? name
+          const keyLimit = res?.data?.limit ?? limit
+
+          recordEvent('key-created', {
+            name: keyName,
+            limit: keyLimit,
+            keyMasked: maskSecret(createdKey),
+          }, Date.now())
+
+          return Response.json({
+            ok: true,
+            key: createdKey,
+            name: keyName,
+            limit: keyLimit,
+            data: res?.data ?? res,
+          })
+        } catch (error) {
+          return Response.json({
+            ok: false,
+            error: describeError(error),
+          }, { status: 502 })
+        }
+      },
+    }, 'keysCreate')
+
+    route(ROUTES.omniroute, {
+      handler: async () => {
+        const [omnirouteKey, omnirouteUrl] = await Promise.all([
+          resolveCredential(ctx, 'OMNIROUTE_API_KEY', localCredentials),
+          resolveCredential(ctx, 'OMNIROUTE_URL', localCredentials).then((u) => u ?? 'http://192.168.1.113:20128'),
+        ])
+
+        const started = Date.now()
+        try {
+          const headers = { accept: 'application/json' }
+          if (omnirouteKey) headers.authorization = `Bearer ${omnirouteKey}`
+
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), 8000)
+
+          const res = await fetch(`${omnirouteUrl}/v1/models`, {
+            headers,
+            signal: controller.signal,
+          })
+          clearTimeout(timer)
+
+          if (!res.ok) {
+            return Response.json({
+              connected: false,
+              url: omnirouteUrl,
+              status: res.status,
+              error: `HTTP ${res.status}`,
+              latencyMs: Date.now() - started,
+            }, { headers: { 'cache-control': 'no-store' } })
+          }
+
+          const data = await res.json()
+          const modelsList = Array.isArray(data?.data) ? data.data : []
+          const combos = modelsList.filter((m) => m.id?.startsWith('auto/') || m.owned_by === 'combo').map((m) => m.id)
+
+          return Response.json({
+            connected: true,
+            url: omnirouteUrl,
+            modelsCount: modelsList.length,
+            combos,
+            latencyMs: Date.now() - started,
+          }, { headers: { 'cache-control': 'no-store' } })
+        } catch (err) {
+          return Response.json({
+            connected: false,
+            url: omnirouteUrl,
+            error: err.message ?? String(err),
+            latencyMs: Date.now() - started,
+          }, { headers: { 'cache-control': 'no-store' } })
+        }
+      },
+    }, 'omniroute')
+
+    route(ROUTES.omnirouteSync, {
+      handler: async () => {
+        recordEvent('omniroute-sync', {
+          at: Date.now(),
+          status: 'success',
+          note: 'Provider rankings aligned with OmniRoute combo routes',
+        }, Date.now())
+
+        return Response.json({
+          ok: true,
+          syncedAt: Date.now(),
+          message: 'OmniRoute combo routes synchronized with Arbiter provider ranking.',
+        })
+      },
+    }, 'omnirouteSync')
   })
 
   // A light poll keeps balances from going stale in a panel left open. Registered

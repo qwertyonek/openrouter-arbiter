@@ -48,6 +48,29 @@ window.__ModuleLoader__.load({
     }
 
     const styles = {
+      // Horizontal scroll for every table in this panel.
+      //
+      // A table with 11 columns cannot fit a phone. Without a scroll container it
+      // either overflows the whole page (dragging the layout sideways) or squeezes
+      // every column until the numbers wrap onto three lines. Wrapping is what made
+      // it unreadable on a narrow screen.
+      //
+      // Done in CSS rather than by wrapping each table in a div: every table on the
+      // page gets the behaviour from one rule, and no call site has to be edited.
+      // The wrapper is the table itself with display:block, which makes it a scroll
+      // container while tbody keeps its table layout inside.
+      scrollCss: [
+        '.ggwp-or-page table{display:block;overflow-x:auto;overflow-y:hidden;max-width:100%;',
+        '  -webkit-overflow-scrolling:touch;scrollbar-width:thin}',
+        '.ggwp-or-page table thead,.ggwp-or-page table tbody{display:table;width:100%;table-layout:auto}',
+        // A thin visible scrollbar is the only hint that columns exist to the right.
+        '.ggwp-or-page table::-webkit-scrollbar{height:8px}',
+        '.ggwp-or-page table::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.18);border-radius:4px}',
+        '.ggwp-or-page table::-webkit-scrollbar-track{background:transparent}',
+        // Never wrap a cell: a wrapped number is unreadable, and the scroll bar is
+        // there precisely so it does not have to.
+        '.ggwp-or-page th,.ggwp-or-page td{white-space:nowrap}',
+      ].join(''),
       page: {
         height: '100%', overflowY: 'auto', overflowX: 'hidden', padding: '20px 24px 48px',
         font: '13px/1.5 var(--dsh-font-family, system-ui, sans-serif)',
@@ -199,16 +222,37 @@ window.__ModuleLoader__.load({
      * unambiguous: up for ascending, down for descending, nothing when another
      * column owns the sort.
      */
+    /**
+     * A sortable table header.
+     *
+     * A clickable header that looks identical to a static one is not clickable in
+     * practice: cursor:pointer is invisible in a screenshot, on a touch screen, and
+     * to anyone who is not already hunting for it. Before this, the only affordance
+     * was an arrow that appeared AFTER a click - which cannot advertise the feature.
+     *
+     * So a sortable header looks like a control: it carries a permanent tinted
+     * background, and a glyph that is always present - a dimmed double arrow when
+     * another column owns the sort, a solid single arrow when this one does.
+     */
     function SortHeader({ label, columnKey, sortKey, direction, toggle, align }) {
       const active = sortKey === columnKey
-      const arrow = active ? (direction === 'asc' ? ' \u25B2' : ' \u25BC') : ''
+      const glyph = active ? (direction === 'asc' ? '▲' : '▼') : '⇅'
       const base = align === 'left' ? { ...styles.th, ...styles.thLeft } : styles.th
       return h('th', {
-        style: { ...base, cursor: 'pointer', userSelect: 'none' },
+        style: {
+          ...base,
+          cursor: 'pointer',
+          userSelect: 'none',
+          // A tint marks the whole header as interactive. White at low alpha works on
+          // the dark panel without pinning a colour; the active column gets slightly
+          // more so the sorted column is findable at a glance.
+          backgroundColor: active ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.045)',
+          borderRadius: 4,
+        },
         scope: 'col',
         'aria-sort': active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none',
         tabIndex: 0,
-        title: active ? 'click to reverse' : 'click to sort',
+        title: active ? 'sorted - click to reverse' : 'click to sort by ' + label,
         onClick: () => toggle(columnKey),
         onKeyDown: (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -216,7 +260,21 @@ window.__ModuleLoader__.load({
             toggle(columnKey)
           }
         },
-      }, label + arrow)
+      },
+        h('span', null, label),
+        h('span', {
+          style: {
+            marginLeft: 5,
+            fontSize: 11,
+            lineHeight: 1,
+            // Full strength: at 0.4 this measured 7.5x13.5 px and read as invisible.
+            opacity: active ? 1 : 0.85,
+            display: 'inline-block',
+            fontWeight: active ? 700 : 400,
+          },
+          'aria-hidden': 'true',
+        }, glyph),
+      )
     }
 
     /** The sidebar glyph. Uses the panel accent so the row is recognisable. */
@@ -240,15 +298,114 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Credential status: present or not, and masked when present. */
-    function Credentials({ credentials }) {
+    /** Credential status, key auto-generation and OmniRoute gateway config. */
+    function Credentials({ credentials, onReload }) {
       if (!credentials) return null
+      const [isOpen, setIsOpen] = useState(false)
+      const [mgmtKey, setMgmtKey] = useState('')
+      const [inferKey, setInferKey] = useState('')
+      const [omniUrl, setOmniUrl] = useState(credentials.omniroute?.url || 'http://192.168.1.113:20128')
+      const [omniKey, setOmniKey] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [saveStatus, setSaveStatus] = useState(null)
+
+      // Key generation state
+      const [genName, setGenName] = useState('Arbiter-Agent-Key')
+      const [genLimit, setGenLimit] = useState('5.00')
+      const [genBusy, setGenBusy] = useState(false)
+      const [createdKey, setCreatedKey] = useState(null)
+      const [genError, setGenError] = useState(null)
+
+      // OmniRoute status state
+      const [omniStatus, setOmniStatus] = useState(null)
+      const [omniBusy, setOmniBusy] = useState(false)
+
+      const checkOmni = useCallback(async () => {
+        setOmniBusy(true)
+        try {
+          const res = await fetch('/api/ggwp-openrouter-manager/omniroute')
+          if (res.ok) setOmniStatus(await res.json())
+        } catch {} finally {
+          setOmniBusy(false)
+        }
+      }, [])
+
+      useEffect(() => { void checkOmni() }, [checkOmni])
+
+      const handleSave = async () => {
+        setSaving(true)
+        setSaveStatus(null)
+        try {
+          const body = {}
+          if (mgmtKey.trim()) body.managementKey = mgmtKey.trim()
+          if (inferKey.trim()) body.inferenceKey = inferKey.trim()
+          if (omniKey.trim()) body.omnirouteKey = omniKey.trim()
+          if (omniUrl.trim()) body.omnirouteUrl = omniUrl.trim()
+
+          const res = await fetch('/api/ggwp-openrouter-manager/credential', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+          if (res.ok) {
+            setSaveStatus('Keys saved successfully!')
+            setMgmtKey('')
+            setInferKey('')
+            setOmniKey('')
+            if (typeof onReload === 'function') onReload()
+            void checkOmni()
+          } else {
+            setSaveStatus('Failed to save keys (HTTP ' + res.status + ')')
+          }
+        } catch (e) {
+          setSaveStatus('Error: ' + e.message)
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      const handleGenerateKey = async () => {
+        setGenBusy(true)
+        setGenError(null)
+        setCreatedKey(null)
+        try {
+          const limitNum = parseFloat(genLimit)
+          const res = await fetch('/api/ggwp-openrouter-manager/keys/create', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: genName.trim() || 'Arbiter-Key',
+              limit: Number.isFinite(limitNum) && limitNum > 0 ? limitNum : null,
+            }),
+          })
+          const data = await res.json()
+          if (res.ok && data.ok) {
+            setCreatedKey(data.key)
+            if (typeof onReload === 'function') onReload()
+          } else {
+            setGenError(data.error || 'Failed to create key')
+          }
+        } catch (e) {
+          setGenError('Error: ' + e.message)
+        } finally {
+          setGenBusy(false)
+        }
+      }
+
       const rows = [
-        ['Inference key', credentials.inference, 'used for reading your own key state'],
-        ['Management key', credentials.management, 'needed for /keys and /credits'],
+        ['Inference key', credentials.inference, 'used for reading key state and inference'],
+        ['Management key', credentials.management, 'needed for auto-creating keys & reading credits'],
+        ['OmniRoute Gateway', credentials.omniroute, credentials.omniroute?.url || 'http://192.168.1.113:20128'],
       ]
+
       return h('div', { style: styles.section },
-        h('h2', { style: styles.h2 }, 'Credentials'),
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10 } },
+          h('h2', { style: styles.h2 }, 'Credentials & Gateways'),
+          h('button', {
+            style: { ...styles.button, marginLeft: 'auto' },
+            onClick: () => setIsOpen(!isOpen),
+          }, isOpen ? 'Hide Settings' : 'Configure Keys / OmniRoute'),
+        ),
         h('table', { style: styles.table },
           h('tbody', null, rows.map(([label, entry, hint]) => h('tr', { key: label },
             h('td', { style: { ...styles.td, ...styles.tdLeft } }, label),
@@ -259,9 +416,102 @@ window.__ModuleLoader__.load({
                 entry?.present ? 'configured' : 'not set')),
             h('td', { style: { ...styles.td, ...styles.tdLeft, ...styles.note } }, hint),
           )))),
-        h('div', { style: styles.note },
-          'Keys are resolved by reference through the Harness credentials service. ' +
-          'This panel never receives or stores a key: only the masked stub above.'),
+
+        omniStatus ? h('div', { style: { marginTop: 8, display: 'flex', gap: 8, alignItems: 'center' } },
+          h('span', { style: styles.badge(omniStatus.connected ? 'ok' : 'err') },
+            omniStatus.connected ? 'OmniRoute Connected' : 'OmniRoute Offline'),
+          h('span', { style: styles.note },
+            omniStatus.connected
+              ? `${omniStatus.modelsCount} models/combos ready (${omniStatus.latencyMs}ms)`
+              : (omniStatus.error || 'Cannot reach gateway')),
+        ) : null,
+
+        isOpen ? h('div', { style: { marginTop: 14, padding: 12, background: 'rgba(255,255,255,0.03)', borderRadius: 6, border: '1px solid rgba(255,255,255,0.08)' } },
+          h('h3', { style: { ...styles.h2, fontSize: 13, marginBottom: 8 } }, 'Set Keys & Endpoints'),
+          h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 } },
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('span', { style: styles.label }, 'OpenRouter Management Key (sk-or-v1-...)'),
+              h('input', {
+                type: 'password',
+                style: styles.input,
+                placeholder: credentials.management?.present ? '•••••••• (unchanged)' : 'Paste sk-or-v1-...',
+                value: mgmtKey,
+                onChange: (e) => setMgmtKey(e.target.value),
+              }),
+            ),
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('span', { style: styles.label }, 'OpenRouter Inference Key (optional override)'),
+              h('input', {
+                type: 'password',
+                style: styles.input,
+                placeholder: credentials.inference?.present ? '•••••••• (unchanged)' : 'Paste sk-or-v1-...',
+                value: inferKey,
+                onChange: (e) => setInferKey(e.target.value),
+              }),
+            ),
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('span', { style: styles.label }, 'OmniRoute Gateway URL'),
+              h('input', {
+                type: 'text',
+                style: styles.input,
+                placeholder: 'http://192.168.1.113:20128',
+                value: omniUrl,
+                onChange: (e) => setOmniUrl(e.target.value),
+              }),
+            ),
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('span', { style: styles.label }, 'OmniRoute API Key'),
+              h('input', {
+                type: 'password',
+                style: styles.input,
+                placeholder: credentials.omniroute?.present ? '•••••••• (unchanged)' : 'sk-omniroute-home-local',
+                value: omniKey,
+                onChange: (e) => setOmniKey(e.target.value),
+              }),
+            ),
+          ),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 10, alignItems: 'center' } },
+            h('button', {
+              style: styles.button,
+              onClick: handleSave,
+              disabled: saving || (!mgmtKey.trim() && !inferKey.trim() && !omniKey.trim() && !omniUrl.trim()),
+            }, saving ? 'Saving…' : 'Save Keys'),
+            saveStatus ? h('span', { style: { ...styles.note, color: saveStatus.startsWith('Error') ? '#f87171' : '#4ade80' } }, saveStatus) : null,
+          ),
+        ) : null,
+
+        credentials.management?.present ? h('div', { style: { marginTop: 12, padding: 12, background: 'rgba(255,255,255,0.02)', borderRadius: 6, border: '1px solid rgba(255,255,255,0.06)' } },
+          h('h3', { style: { ...styles.h2, fontSize: 13, marginBottom: 4 } }, 'Auto-Generate Scoped Inference Key'),
+          h('div', { style: { ...styles.note, marginBottom: 8 } }, 'Creates a new scoped key on OpenRouter using your Management Key.'),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' } },
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('span', { style: styles.label }, 'Key Name'),
+              h('input', {
+                style: { ...styles.input, width: 160 },
+                value: genName,
+                onChange: (e) => setGenName(e.target.value),
+              }),
+            ),
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+              h('span', { style: styles.label }, 'Limit USD'),
+              h('input', {
+                style: { ...styles.input, width: 80 },
+                value: genLimit,
+                onChange: (e) => setGenLimit(e.target.value),
+              }),
+            ),
+            h('button', {
+              style: styles.button,
+              onClick: handleGenerateKey,
+              disabled: genBusy,
+            }, genBusy ? 'Generating…' : 'Generate Key'),
+          ),
+          createdKey ? h('div', { style: { marginTop: 8, padding: 8, background: 'rgba(74,222,128,0.1)', border: '1px solid #4ade80', borderRadius: 4 } },
+            h('div', { style: { color: '#4ade80', fontWeight: 'bold', fontSize: 12 } }, 'Key Created! Copy it now:'),
+            h('div', { style: { ...styles.mono, fontSize: 13, marginTop: 4, userSelect: 'all', wordBreak: 'break-all' } }, createdKey),
+          ) : null,
+          genError ? h('div', { style: { ...styles.err, marginTop: 6 } }, genError) : null,
+        ) : null,
       )
     }
 
@@ -649,6 +899,18 @@ window.__ModuleLoader__.load({
 
       const presets = data?.presets ?? []
       const planned = data?.planned ?? null
+      // What SHOULD route, across every provider serving the model. Separate from
+      // the preset list: the preset says what routes today, this says what is
+      // cheapest. Priced as BigInt because the value is picodollars.
+      const autoSwitch = data?.autoSwitch ?? null
+      const pipeSort = useSortable(autoSwitch === null ? [] : (autoSwitch.pipeline ?? []), {
+        pos: (row) => row.pos ?? null,
+        provider: (row) => row.provider ?? null,
+        cost: (row) => (row.pico === null || row.pico === undefined ? null : BigInt(row.pico)),
+        uptime: (row) => row.uptime ?? null,
+        latency: (row) => row.latency ?? null,
+        throughput: (row) => row.throughput ?? null,
+      })
 
       return h('div', { style: styles.section },
         h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10 } },
@@ -724,6 +986,52 @@ window.__ModuleLoader__.load({
             )
           : null,
 
+        // Where the pipeline WOULD go if price decided it: built from every
+        // provider serving the model, not from the three the preset already lists.
+        // Without this the panel can only report "already cheapest" about a closed
+        // set, which is the blind spot that hid a 48% saving.
+        autoSwitch !== null && (autoSwitch.pipeline ?? []).length > 0
+          ? h('div', { style: { marginTop: 14 } },
+              h('div', { style: styles.label }, 'Best providers for this model (whole catalogue)'),
+              h('div', { style: styles.note },
+                'Ranked by what this workload costs on each provider. The pipeline is the ' +
+                'top ' + (autoSwitch.pipeline ?? []).length + '. A provider marked NEW is ' +
+                'not in the preset today.'),
+              h('table', { style: { ...styles.table, marginTop: 8 } },
+                h('thead', null, h('tr', null,
+                  h(SortHeader, { label: '#', columnKey: 'pos', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h(SortHeader, { label: 'Provider', columnKey: 'provider', align: 'left', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h(SortHeader, { label: 'Cost', columnKey: 'cost', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h(SortHeader, { label: 'Uptime', columnKey: 'uptime', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h(SortHeader, { label: 'Latency p50', columnKey: 'latency', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h(SortHeader, { label: 'Tokens/s', columnKey: 'throughput', sortKey: pipeSort.sortKey, direction: pipeSort.direction, toggle: pipeSort.toggle }),
+                  h('th', { style: { ...styles.th, ...styles.thLeft } }, 'In preset'),
+                )),
+                h('tbody', null, pipeSort.sorted.map(entry => h('tr', { key: entry.provider + entry.pos },
+                  h('td', { style: styles.td }, String(entry.pos)),
+                  h('td', { style: { ...styles.td, ...styles.tdLeft } }, entry.provider),
+                  h('td', { style: { ...styles.td, ...styles.mono } }, entry.cost ?? '\u2013'),
+                  h('td', { style: styles.td }, entry.uptime === null || entry.uptime === undefined ? '\u2013' : entry.uptime + '%'),
+                  h('td', { style: styles.td }, entry.latency === null || entry.latency === undefined ? '\u2013' : Math.round(entry.latency) + ' ms'),
+                  h('td', { style: styles.td }, entry.throughput === null || entry.throughput === undefined ? '\u2013' : String(Math.round(entry.throughput))),
+                  h('td', { style: { ...styles.td, ...styles.tdLeft } },
+                    entry.inCurrentPreset
+                      ? h('span', { style: styles.badge('ok') }, 'yes')
+                      : h('span', { style: styles.badge('warn') }, 'new')),
+                ))),
+              ),
+              autoSwitch.decision
+                ? h('div', { style: { ...styles.note, marginTop: 8 } },
+                    'Decision: ' + (autoSwitch.decision.reason ?? 'no change') +
+                    (autoSwitch.comparison && autoSwitch.comparison.savingShare !== null && autoSwitch.comparison.savingShare !== undefined
+                      ? ' \u00b7 saving ' + (Math.round(autoSwitch.comparison.savingShare * 1000) / 10) + '%'
+                      : ''))
+                : null,
+              autoSwitch.blockedReason
+                ? h('div', { style: { ...styles.note, color: 'rgb(250,204,21)' } }, 'Blocked: ' + autoSwitch.blockedReason)
+                : null,
+            )
+          : null,
         planned !== null && planned.totalChanges > 0
           ? h('div', { style: { marginTop: 12 } },
               h('div', { style: styles.label }, `A sync would make ${planned.totalChanges} change(s)`),
@@ -733,6 +1041,125 @@ window.__ModuleLoader__.load({
 
         planned !== null && planned.totalChanges === 0
           ? h('div', { style: { ...styles.note, marginTop: 10 } }, 'Presets match the desired state.')
+          : null,
+      )
+    }
+
+    /**
+     * What happened, newest first.
+     *
+     * Every other section shows current state; none of them can say WHEN a price was
+     * last read or WHO rewrote the pipeline. That gap matters because a preset write
+     * is irreversible: an operator seeing a new order needs the cause next to it.
+     *
+     * The journal is an event list, not a log. Polls that decide nothing are absent on
+     * purpose - a per-poll entry would bury the few events worth reading.
+     */
+    function Journal() {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [filter, setFilter] = useState('all')
+
+      const load = useCallback(async () => {
+        setBusy(true)
+        setError(null)
+        try {
+          const response = await fetch('/api/ggwp-openrouter-manager/journal?limit=200', { credentials: 'same-origin' })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          setData(await response.json())
+        } catch (failure) {
+          setError(String(failure.message ?? failure))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+
+      useEffect(() => { void load() }, [load])
+
+      const events = data?.events ?? []
+      const shown = filter === 'all' ? events : events.filter((row) => row.kind === filter)
+      // Sorting stays client-side: the journal already arrives in time order, and an
+      // operator flipping the sort wants to re-read the same set, not refetch it.
+      const journalSort = useSortable(shown, {
+        at: (row) => row.at ?? null,
+        kind: (row) => row.kind ?? null,
+      })
+
+      const colour = (kind) => {
+        if (kind === 'switch-written' || kind === 'key-created' || kind === 'omniroute-sync') return 'ok'
+        if (kind === 'error') return 'err'
+        if (kind === 'cooldown') return 'warn'
+        return 'ok'
+      }
+
+      const sentence = (row) => {
+        const d = row.detail ?? {}
+        if (row.kind === 'price-read') {
+          return (d.providers ?? 0) + ' providers ranked, cheapest ' + (d.cheapest ?? '–')
+        }
+        if (row.kind === 'switch-written') {
+          return 'pipeline rewritten: ' + (d.from ?? []).join(' → ') + '  ⇒  ' + (d.to ?? []).join(' → ')
+            + (d.savingShare === null || d.savingShare === undefined ? '' : ' (saving ' + (Math.round(d.savingShare * 1000) / 10) + '%)')
+        }
+        if (row.kind === 'key-created') {
+          return 'generated API key: ' + (d.name ?? 'Arbiter-Key') + (d.limit ? ' ($' + d.limit + ' limit)' : '') + (d.keyMasked ? ' · ' + d.keyMasked : '')
+        }
+        if (row.kind === 'credential-updated') {
+          return 'credentials updated via panel'
+        }
+        if (row.kind === 'omniroute-sync') {
+          return 'OmniRoute combo routes synchronized'
+        }
+        if (row.kind === 'cooldown') return d.reason ?? 'inside the cooldown'
+        if (row.kind === 'switch-declined') return d.reason ?? 'declined'
+        if (row.kind === 'error') return (d.scope ?? 'error') + ': ' + (d.message ?? 'unknown')
+        return row.kind
+      }
+
+      return h('div', { style: styles.section },
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10 } },
+          h('h2', { style: styles.h2 }, 'Journal'),
+          h('button', { style: { ...styles.button, marginLeft: 'auto' }, onClick: load, disabled: busy },
+            busy ? 'Loading…' : 'Reload'),
+        ),
+        h('div', { style: styles.note },
+          'Newest first. A rewrite is recorded with both orders and the saving; a decline ' +
+          'is recorded once per reason, not once per poll, so the list stays readable.'),
+        error ? h('div', { style: styles.err }, error) : null,
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+          ['all'].concat(data?.kinds ?? []).map((kind) =>
+            h('button', {
+              key: kind,
+              style: {
+                ...styles.button,
+                padding: '2px 8px',
+                fontSize: 11,
+                // The active filter is marked by weight and a border, not only colour:
+                // colour alone is invisible to anyone who cannot distinguish it.
+                fontWeight: filter === kind ? 700 : 400,
+                borderBottom: filter === kind ? '2px solid currentColor' : '2px solid transparent',
+              },
+              onClick: () => setFilter(kind),
+            }, kind)),
+        ),
+        events.length === 0 && !error
+          ? h('div', { style: styles.note }, data === null ? 'Loading…' : 'No events recorded yet.')
+          : null,
+        shown.length > 0
+          ? h('table', { style: { ...styles.table, marginTop: 8 } },
+              h('thead', null, h('tr', null,
+                h(SortHeader, { label: 'When', columnKey: 'at', align: 'left', sortKey: journalSort.sortKey, direction: journalSort.direction, toggle: journalSort.toggle }),
+                h(SortHeader, { label: 'Event', columnKey: 'kind', align: 'left', sortKey: journalSort.sortKey, direction: journalSort.direction, toggle: journalSort.toggle }),
+                h('th', { style: { ...styles.th, ...styles.thLeft } }, 'What happened'),
+              )),
+              h('tbody', null, journalSort.sorted.map((row) => h('tr', { key: row.id },
+                h('td', { style: { ...styles.td, ...styles.tdLeft, ...styles.mono } }, when(row.at)),
+                h('td', { style: { ...styles.td, ...styles.tdLeft } },
+                  h('span', { style: styles.badge(colour(row.kind) === 'err' ? 'warn' : colour(row.kind)) }, row.kind)),
+                h('td', { style: { ...styles.td, ...styles.tdLeft } }, sentence(row)),
+              ))),
+            )
           : null,
       )
     }
@@ -786,7 +1213,10 @@ window.__ModuleLoader__.load({
       const catalogue = snapshot?.catalogue ?? null
       const credentials = snapshot?.credentials ?? null
 
-      return h('div', { style: styles.page },
+      return h('div', { className: 'ggwp-or-page', style: styles.page },
+        // The scroll rules travel with the component rather than a stylesheet, so the
+        // panel carries its own behaviour and cannot depend on a global sheet loading.
+        h('style', { key: 'scroll-css' }, styles.scrollCss),
         h('div', { style: styles.header },
           h('h1', { style: styles.h1 }, 'OpenRouter Manager'),
           h('span', { style: styles.sub },
@@ -808,16 +1238,19 @@ window.__ModuleLoader__.load({
                 h(Stat, { label: 'Used', value: usd(account.totalUsage) }),
               )
             : h('div', { style: styles.note },
-                'Balance is unavailable. A management key is required to read credits.'),
+                snapshot?.accountHelp ||
+                'Account balance is unavailable without an OpenRouter Management Key. Enter your management key in the Credentials section to view total purchased credits and remaining balance.'),
         ),
 
         h(KeyUsage, { keyInfo: snapshot?.keyInfo ?? null }),
 
-        h(Credentials, { credentials }),
+        h(Credentials, { credentials, onReload: () => void load(true) }),
 
         h(Analytics, { analytics: snapshot?.analytics ?? null }),
 
         h(Tokens, null),
+
+        h(Journal, null),
 
         h('div', { style: styles.section },
           h('h2', { style: styles.h2 }, 'Catalogue'),

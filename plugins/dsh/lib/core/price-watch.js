@@ -17,15 +17,34 @@
  */
 
 import { costForEndpoint } from './optimizer.js'
+import { providerKey } from './providers.js'
+import { formatUsd } from './pricing.js'
 
 /** Defaults that make an automatic change rare, deliberate, and reversible in effect. */
 export const PRICE_CHECK_DEFAULTS = Object.freeze({
-  /** A switch must save at least this share of the estimated cost. */
-  minSaving: 0.10,
+  /**
+   * Optional floor on the saving, as a share of current cost. Zero means any real
+   * saving is enough.
+   *
+   * The floor is off by default because the authoritative test is exact: costs are
+   * BigInt picodollars, so "cheaper" is decided by a comparison with no rounding,
+   * and a percentage threshold only ever suppressed changes that were genuinely
+   * cheaper. On this model it blocked a 0.2% saving, which is small but real and
+   * was being left on the table indefinitely.
+   */
+  minSaving: 0,
   /** Consecutive polls the same winner must hold before anything is written. */
   minStablePolls: 3,
-  /** Minimum time between automatic changes to one preset. */
-  cooldownMs: 6 * 60 * 60 * 1000,
+  /**
+   * Minimum time between automatic changes to one preset.
+   *
+   * A preset update appends a version permanently and there is no rollback, so this
+   * is the only limit on how fast history can grow. Thirty minutes bounds it at 48
+   * writes a day - quick enough to follow a price that genuinely moved, slow enough
+   * that the version list stays readable as a record of what happened rather than a
+   * log of every poll.
+   */
+  cooldownMs: 30 * 60 * 1000,
 })
 
 /**
@@ -52,107 +71,160 @@ export function priceForProfile(profile, endpoint) {
  * @param {string[]} params.currentOrder - providers the preset trusts, in order.
  * @returns {object} scored endpoints, the cheapest trusted order, and cheaper outsiders.
  */
-export function scoreEndpoints({ profile, endpoints, currentOrder }) {
-  const trusted = Array.isArray(currentOrder) ? currentOrder : []
-  const scored = []
+/**
+ * Defaults for ranking the whole provider catalogue.
+ *
+ * Kept as data rather than inline literals so the thresholds can be reviewed and
+ * changed without reading the algorithm, and so the tests can pin them.
+ */
+export const PROVIDER_SCORE_DEFAULTS = Object.freeze({
+  /** How many providers the pipeline keeps. */
+  size: 3,
+  /** Below this 30-minute uptime a provider is not eligible, however cheap. */
+  minUptime: 95,
+  /** Providers that must never be routed to, whatever they cost. */
+  blocklist: Object.freeze([]),
+})
 
+/**
+ * The p50 of a percentile object.
+ *
+ * OpenRouter reports latency and throughput as {p50,p75,p90,p99}. Treating the
+ * object as a number silently produced null in every row; treating it as "the
+ * first number found" would be arbitrary. p50 is the value a median request sees.
+ *
+ * @param {unknown} value - a percentile object, or a plain number.
+ * @returns {number|null} the median, or null when there is nothing usable.
+ */
+function percentileMedian(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (value === null || typeof value !== 'object') return null
+  const p50 = value.p50
+  if (typeof p50 === 'number' && Number.isFinite(p50)) return p50
+  return null
+}
+
+/**
+ * Score every provider that serves the model, then pick the best few.
+ *
+ * The previous design could only REORDER the providers already in the preset. That
+ * is a much weaker question than the one that matters: the cheapest provider in a
+ * preset is not the cheapest provider available, and a preset written months ago
+ * has no way to discover a provider that has since become better. Measured on this
+ * model, the third-cheapest provider in the preset cost $55.77 while six providers
+ * outside it were cheaper, the cheapest at $28.59 - so reordering could never find
+ * the 48% saving that existed on the open list.
+ *
+ * So the whole catalogue is scored, on the same workload profile, and the pipeline
+ * is BUILT from the best of them rather than permuted from the current one.
+ *
+ * Three things stop that from being reckless:
+ * - only providers that actually priced are eligible - an unpriced endpoint is not
+ *   free, it is unknown;
+ * - a provider below the uptime floor is not eligible however cheap it looks, because
+ *   a cheap provider that fails is more expensive than a working one;
+ * - the blocklist is honoured, since policy outranks price.
+ *
+ * @param {object} params
+ * @param {object} params.profile - token profile from buildProfile.
+ * @param {object[]} params.endpoints - every endpoint for the model.
+ * @param {string[]} [params.currentOrder] - providers the preset lists today.
+ * @param {object} [params.options] - see PROVIDER_SCORE_DEFAULTS.
+ * @returns {{providers: object[], pipeline: object[], current: object|null,
+ *   savingPico: bigint|null, savingShare: number|null, excluded: object[]}}
+ */
+export function rankProviders({ profile, endpoints, currentOrder = [], options = {} }) {
+  const config = { ...PROVIDER_SCORE_DEFAULTS, ...options }
+  const blocked = new Set((config.blocklist ?? []).map(value => providerKey(value)).filter(Boolean))
+  const currentKeys = new Set((currentOrder ?? []).map(value => providerKey(value)).filter(Boolean))
+
+  // One row per ENDPOINT at first: a provider can serve the model through several
+  // endpoints at different prices, and the cheapest one is the one routing uses.
+  const byProvider = new Map()
   for (const endpoint of endpoints ?? []) {
-    const provider = endpoint?.provider_name ?? null
-    if (provider === null) continue
+    const name = endpoint?.provider_name ?? null
+    const key = providerKey(name)
+    if (key === null) continue
     const priced = priceForProfile(profile, endpoint)
-    scored.push({
-      provider,
+    const row = {
+      provider: name,
+      key,
       tag: endpoint?.tag ?? null,
       pico: priced.pico,
       priced: priced.pico !== null,
       exact: priced.complete,
-      trusted: trusted.includes(provider),
       uptime: typeof endpoint?.uptime_last_30m === 'number' ? endpoint.uptime_last_30m : null,
-    })
-  }
-
-  // Cheapest first among endpoints that could actually be priced. An unpriced endpoint
-  // is not "free": it is unknown, and sorting it first would be the worst mistake
-  // available here, so it goes last regardless of its position.
-  // scored holds one row per ENDPOINT, and a provider can expose several endpoints
-  // (Fireworks had three). Mapping rows straight to providers therefore repeated a
-  // provider once per endpoint, and that duplicate travelled all the way into the
-  // proposed order - which is written to the preset. Deduplicate by provider here,
-  // keeping the cheapest position each provider earned.
-  const cheapTrusted = [...new Set(scored
-    .filter((row) => row.trusted && row.priced)
-    .sort((left, right) => (left.pico === right.pico ? 0 : left.pico < right.pico ? -1 : 1))
-    .map((row) => row.provider))]
-
-  // Every trusted provider must stay in the proposed order, priced or not. Dropping one
-  // would silently narrow the preset's fallback set as a side effect of a price change.
-  const proposedOrder = [...cheapTrusted]
-  for (const provider of trusted) {
-    if (!proposedOrder.includes(provider)) proposedOrder.push(provider)
-  }
-
-  // A cheaper provider the preset never approved. Reported so an operator can decide;
-  // never inserted automatically, because that would widen the trust boundary.
-  const cheapestTrusted = scored
-    .filter((row) => row.trusted && row.priced)
-    .reduce((best, row) => (best === null || row.pico < best.pico ? row : best), null)
-
-  const cheaperOutside = scored
-    .filter((row) => !row.trusted && row.priced)
-    .filter((row) => cheapestTrusted === null || row.pico < cheapestTrusted.pico)
-    .sort((left, right) => (left.pico < right.pico ? -1 : 1))
-    .slice(0, 5)
-
-  return { scored, proposedOrder, cheaperOutside }
-}
-
-/**
- * Compare the price of the current order against the proposed one.
- *
- * @param {object} params
- * @param {object[]} params.scored - output of scoreEndpoints().scored.
- * @param {string[]} params.currentOrder - providers the preset trusts, in order.
- * @param {string[]} params.proposedOrder - the order a switch would write.
- * @returns {object} the comparison.
- */
-export function compareOrderPrice({ scored, currentOrder, proposedOrder }) {
-  const byProvider = new Map((scored ?? []).map((row) => [row.provider, row]))
-
-  const priceOf = (order) => {
-    for (const provider of order ?? []) {
-      const row = byProvider.get(provider)
-      if (row && row.priced) return { provider, pico: row.pico, exact: row.exact }
+      // latency_last_30m and throughput_last_30m are percentile OBJECTS
+      // ({p50,p75,p90,p99}), not scalars. Reading them as numbers yielded null for
+      // every provider, which is why both columns rendered empty even though the
+      // API was returning data. p50 is the honest summary for "typical".
+      latency: percentileMedian(endpoint?.latency_last_30m),
+      throughput: percentileMedian(endpoint?.throughput_last_30m),
     }
-    return null
+    const existing = byProvider.get(key)
+    if (existing === undefined) byProvider.set(key, row)
+    else if (row.priced && (!existing.priced || row.pico < existing.pico)) byProvider.set(key, row)
   }
 
-  const current = priceOf(currentOrder)
-  const proposed = priceOf(proposedOrder)
+  const excluded = []
+  const eligible = []
+  for (const row of byProvider.values()) {
+    if (blocked.has(row.key)) { excluded.push({ provider: row.provider, reason: 'blocked by policy' }); continue }
+    if (!row.priced) { excluded.push({ provider: row.provider, reason: 'no price for this workload' }); continue }
+    // A provider that reports uptime below the floor is not a saving, it is an
+    // outage waiting for traffic. Unknown uptime is allowed through: most providers
+    // do not report it, and excluding them would empty the list.
+    if (row.uptime !== null && row.uptime < config.minUptime) {
+      excluded.push({ provider: row.provider, reason: 'uptime ' + row.uptime + '% below ' + config.minUptime + '%' })
+      continue
+    }
+    eligible.push(row)
+  }
 
-  if (current === null || proposed === null) {
+  // Spend decides the order, because a pipeline exists to route on expected cost.
+  eligible.sort((left, right) => (left.pico === right.pico ? 0 : left.pico < right.pico ? -1 : 1))
+
+  const cheapest = eligible.length > 0 ? eligible[0].pico : null
+  const providers = eligible.map((row, index) => {
+    // Price headroom relative to the cheapest: 1 means equal, 0.25 means a quarter
+    // more expensive. It is what makes the list readable when absolute picodollars
+    // differ in the tenth decimal place.
+    const headroom = cheapest === null || cheapest === 0n ? null : Number(cheapest) / Number(row.pico)
     return {
-      comparable: false,
-      current,
-      proposed,
-      savingPico: null,
-      savingShare: null,
-      reason: current === null
-        ? 'the current order has no priced provider, so there is nothing to compare against'
-        : 'the proposed order has no priced provider, so no switch is justified',
+      provider: row.provider,
+      key: row.key,
+      tag: row.tag,
+      position: index + 1,
+      pico: row.pico,
+      cost: formatUsd(row.pico),
+      exact: row.exact,
+      uptime: row.uptime,
+      latency: row.latency,
+      throughput: row.throughput,
+      priceHeadroom: headroom,
+      inCurrentPreset: currentKeys.has(row.key),
     }
+  })
+
+  // The pipeline is the best `size` providers, and the order is their price order.
+  const pipeline = providers.slice(0, Math.max(1, config.size))
+
+  // What the preset does today, priced on the same profile. Taken from the FULL
+  // provider list rather than from the preset's own rows: a preset naming only
+  // providers with no price would otherwise look free.
+  const current = currentOrder.length === 0
+    ? null
+    : providers.find(entry => currentKeys.has(entry.key)) ?? null
+
+  let savingPico = null
+  let savingShare = null
+  if (current !== null && pipeline.length > 0) {
+    savingPico = current.pico - pipeline[0].pico
+    savingShare = current.pico === 0n ? null : Number(savingPico) / Number(current.pico)
   }
 
-  const savingPico = current.pico - proposed.pico
-  return {
-    comparable: true,
-    current,
-    proposed,
-    savingPico,
-    savingShare: current.pico === 0n ? null : Number(savingPico) / Number(current.pico),
-    exact: current.exact === true && proposed.exact === true,
-  }
+  return { providers, pipeline, current, savingPico, savingShare, excluded }
 }
-
 /**
  * Decide whether the price comparison justifies writing a new order.
  *
@@ -187,12 +259,17 @@ export function decidePriceSwitch({ comparison, identical, stablePolls, lastChan
   if (share === null || share === undefined) {
     return { switch: false, reason: 'the saving could not be expressed as a share' }
   }
-  if (share < config.minSaving) {
+  // The floor is opt-in. With minSaving 0 it is skipped entirely, because the exact
+  // savingPico comparison above has already established that the pipeline is
+  // cheaper; re-testing a rounded share here could only reject a real saving.
+  // Keep minStablePolls and cooldownMs: those protect against a price that
+  // wobbles, which is a different risk from a saving that is merely small.
+  if (config.minSaving > 0 && share < config.minSaving) {
     const seen = (share * 100).toFixed(1)
-    const needed = (config.minSaving * 100).toFixed(0)
+    const needed = (config.minSaving * 100).toFixed(1)
     return {
       switch: false,
-      reason: 'the saving is ' + seen + '%, below the ' + needed + '% threshold that justifies a change',
+      reason: 'the saving is ' + seen + '%, below the configured ' + needed + '% floor',
     }
   }
   if ((stablePolls ?? 0) < config.minStablePolls) {
