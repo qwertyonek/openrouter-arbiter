@@ -30,7 +30,15 @@ def generate_widget_html(
     
     limit_str = f"${limit:.2f}" if limit is not None else "Unlimited"
     usage_str = f"${usage:.2f}"
-    rem_str = f"${remaining:.2f}" if remaining is not None else "–"
+    credits_rem = auth_data.get("credits_remaining")
+    if credits_rem is not None:
+        rem_str = f"${credits_rem:.2f}"
+    elif remaining is not None:
+        rem_str = f"${remaining:.2f}"
+    elif limit is not None:
+        rem_str = f"${max(0.0, limit - usage):.2f}"
+    else:
+        rem_str = "Unlimited"
     is_limit_reached = remaining is not None and remaining <= 0.0
     
     # Progress bar calculation

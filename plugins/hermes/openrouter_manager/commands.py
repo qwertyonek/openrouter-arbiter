@@ -13,6 +13,8 @@ from .core.client import (
     get_gateway_info,
     get_api_key,
     set_api_key,
+    get_management_key,
+    set_management_key,
     set_routing_mode,
     set_omniroute_host,
 )
@@ -155,6 +157,7 @@ def setup_argparse(subparser: Any) -> None:
 
     config_p = subs.add_parser("config", help="Get or update OpenRouter Arbiter settings")
     config_p.add_argument("--set-key", type=str, help="Set OpenRouter API Key")
+    config_p.add_argument("--set-mgmt-key", type=str, help="Set OpenRouter Management Key")
     config_p.add_argument("--set-mode", type=str, choices=["direct", "omniroute"], help="Set dispatch routing mode")
     config_p.add_argument("--set-omniroute", type=str, help="Set OmniRoute gateway host (e.g. 192.168.1.113:20128)")
     config_p.add_argument("--sync-omniroute", action="store_true", help="Sync best arbiter models directly into OmniRoute priority combo")
@@ -172,6 +175,8 @@ def handle_cli(args: Any) -> None:
     if cmd == "config":
         if getattr(args, "set_key", None):
             set_api_key(args.set_key)
+        if getattr(args, "set_mgmt_key", None):
+            set_management_key(args.set_mgmt_key)
         if getattr(args, "set_mode", None):
             set_routing_mode(args.set_mode)
         if getattr(args, "set_omniroute", None):
@@ -202,12 +207,13 @@ def handle_cli(args: Any) -> None:
             "host": gw.get("host"),
             "gateway": gw,
             "has_key": bool(get_api_key()),
+            "has_mgmt_key": bool(get_management_key()),
             "omniroute_sync": sync_result
         }
         if is_json:
             print(json.dumps(out, ensure_ascii=False, indent=2))
         else:
-            print(f"OpenRouter Config: mode={out['mode']}, host={out['host']}, key_set={out['has_key']}, sync={sync_result}")
+            print(f"OpenRouter Config: mode={out['mode']}, host={out['host']}, key_set={out['has_key']}, mgmt_key_set={out['has_mgmt_key']}, sync={sync_result}")
         return
 
     if is_json or (cmd == "status" and getattr(args, "json", False)):

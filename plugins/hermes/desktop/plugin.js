@@ -95,12 +95,16 @@ function OpenRouterStatusBarChip() {
 	const { data, isLoading } = useOpenRouterData();
 	const auth = data?.auth;
 
-	const remaining = auth?.remaining_usd != null ? `$${auth.remaining_usd.toFixed(2)}` : null;
+	const remaining = auth?.credits_remaining != null
+		? `$${auth.credits_remaining.toFixed(2)}`
+		: auth?.limit_usd != null
+		? `$${Math.max(0, auth.limit_usd - (auth.usage_usd || 0)).toFixed(2)}`
+		: null;
 	const label = isLoading ? "OR: …" : remaining ? `OR: ${remaining}` : "OR: Active";
 
 	return jsx(Tip, {
 		label: auth
-			? `OpenRouter: ${auth.label || "Key"} · Spend: $${auth.usage_usd?.toFixed(2) || 0} / Limit: $${auth.limit_usd?.toFixed(2) || "∞"} (Click to open Arbiter)`
+			? `OpenRouter: ${auth.label || "Key"} · Spend: $${auth.usage_usd?.toFixed(2) || 0} / ${auth.credits_remaining != null ? `Credits: $${auth.credits_remaining.toFixed(2)}` : auth.limit_usd != null ? `Limit: $${auth.limit_usd.toFixed(2)}` : "Uncapped"} (Click to open Arbiter)`
 			: "OpenRouter Arbiter (Click to open)",
 		children: jsxs("button", {
 			type: "button",
@@ -231,7 +235,7 @@ function OpenRouterPage() {
 			jsxs("div", {
 				className: "grid grid-cols-1 md:grid-cols-3 gap-4",
 				children: [
-					// Card 1: Account & Budget
+					// Card 1: OpenRouter Balance & Key Status
 					jsxs("div", {
 						className: "p-4 rounded-xl border border-(--ui-stroke-secondary) bg-(--card) flex flex-col justify-between space-y-3",
 						children: [
@@ -242,19 +246,38 @@ function OpenRouterPage() {
 										className: "text-xs font-medium text-(--ui-text-tertiary) uppercase tracking-wider",
 										children: "OpenRouter Account",
 									}),
-									jsx("button", {
-										type: "button",
-										onClick: async () => {
-											const entered = prompt("Enter OpenRouter API Key (sk-or-v1-...):");
-											if (entered && entered.trim().startsWith("sk-or-")) {
-												await window.hermes?.invoke("terminal.exec", {
-													command: `hermes openrouter config --set-key ${entered.trim()} --json`,
-												});
-												fetchStatus(true);
-											}
-										},
-										className: "text-[0.6875rem] font-medium text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer",
-										children: auth.label ? "Change Key" : "Set API Key",
+									jsxs("div", {
+										className: "flex items-center gap-2",
+										children: [
+											jsx("button", {
+												type: "button",
+												onClick: async () => {
+													const entered = prompt("Enter OpenRouter Management Key (starts with sk-or-v1-...) to view true account credits balance:");
+													if (entered && entered.trim().startsWith("sk-or-")) {
+														await window.hermes?.invoke("terminal.exec", {
+															command: `hermes openrouter config --set-mgmt-key ${entered.trim()} --json`,
+														});
+														fetchStatus(true);
+													}
+												},
+												className: "text-[0.6875rem] font-medium text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer",
+												children: auth.has_mgmt_key ? "Mgmt Key ✓" : "+ Mgmt Key",
+											}),
+											jsx("button", {
+												type: "button",
+												onClick: async () => {
+													const entered = prompt("Enter OpenRouter API Key (sk-or-v1-...):");
+													if (entered && entered.trim().startsWith("sk-or-")) {
+														await window.hermes?.invoke("terminal.exec", {
+															command: `hermes openrouter config --set-key ${entered.trim()} --json`,
+														});
+														fetchStatus(true);
+													}
+												},
+												className: "text-[0.6875rem] font-medium text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer",
+												children: auth.label ? "Change Key" : "Set API Key",
+											}),
+										],
 									}),
 								],
 							}),
@@ -263,11 +286,19 @@ function OpenRouterPage() {
 								children: [
 									jsx("span", {
 										className: "text-2xl font-bold tracking-tight text-(--ui-text-primary)",
-										children: auth.remaining_usd != null ? `$${auth.remaining_usd.toFixed(2)}` : "$0.00",
+										children: auth.credits_remaining != null
+											? `$${auth.credits_remaining.toFixed(2)}`
+											: auth.limit_usd != null
+											? `$${Math.max(0, auth.limit_usd - (auth.usage_usd || 0)).toFixed(2)}`
+											: "Unlimited",
 									}),
 									jsx("span", {
 										className: "text-xs text-(--ui-text-tertiary)",
-										children: "remaining",
+										children: auth.credits_remaining != null
+											? "credits balance"
+											: auth.limit_usd != null
+											? "limit remaining"
+											: "uncapped key",
 									}),
 								],
 							}),
@@ -275,9 +306,15 @@ function OpenRouterPage() {
 								className: "w-full bg-(--ui-stroke-secondary) h-1.5 rounded-full overflow-hidden flex",
 								children: [
 									jsx("div", {
-										className: "bg-indigo-500 h-full",
+										className: (auth.credits_remaining != null || auth.limit_usd == null)
+											? "bg-emerald-500 h-full"
+											: "bg-indigo-500 h-full",
 										style: {
-											width: `${Math.min(100, ((auth.usage_usd || 0) / (auth.limit_usd || 10)) * 100)}%`,
+											width: auth.credits_remaining != null && auth.credits_total > 0
+												? `${Math.min(100, Math.max(0, (auth.credits_remaining / auth.credits_total) * 100))}%`
+												: auth.limit_usd != null && auth.limit_usd > 0
+												? `${Math.min(100, Math.max(0, ((auth.usage_usd || 0) / auth.limit_usd) * 100))}%`
+												: "100%",
 										},
 									}),
 								],
@@ -286,7 +323,13 @@ function OpenRouterPage() {
 								className: "flex justify-between text-[0.6875rem] text-(--ui-text-tertiary)",
 								children: [
 									jsx("span", { children: `Spend: $${auth.usage_usd?.toFixed(2) || "0.00"}` }),
-									jsx("span", { children: `Limit: $${auth.limit_usd?.toFixed(2) || "10.00"}` }),
+									jsx("span", {
+										children: auth.credits_remaining != null
+											? `Total Credits: $${auth.credits_total?.toFixed(2) || "0.00"}`
+											: auth.limit_usd != null
+											? `Limit: $${auth.limit_usd.toFixed(2)}`
+											: "Limit: None (Uncapped)",
+									}),
 								],
 							}),
 						],

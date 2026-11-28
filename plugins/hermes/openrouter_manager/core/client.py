@@ -37,6 +37,33 @@ def get_api_key() -> Optional[str]:
     return None
 
 
+def get_management_key() -> Optional[str]:
+    """Retrieve OPENROUTER_MANAGEMENT_KEY from environment or ~/.hermes/.env."""
+    key = os.environ.get("OPENROUTER_MANAGEMENT_KEY")
+    if key and key.strip():
+        return key.strip()
+    if ENV_PATH.exists():
+        try:
+            with open(ENV_PATH, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("OPENROUTER_MANAGEMENT_KEY="):
+                        val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val:
+                            return val
+        except Exception:
+            pass
+    return None
+
+
+def set_management_key(new_key: str) -> bool:
+    """Persist new OpenRouter Management key."""
+    if not new_key or not new_key.strip():
+        return False
+    save_env_var("OPENROUTER_MANAGEMENT_KEY", new_key.strip())
+    return True
+
+
 def save_env_var(key: str, val: str) -> None:
     """Save or update key=val in ~/.hermes/.env."""
     ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +233,31 @@ def fetch_auth_key(force: bool = False) -> Dict[str, Any]:
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8")).get("data", {})
+
+            # If a management key exists or the key itself is management, fetch real credits
+            mgmt_key = get_management_key() or (key if data.get("is_management_key") else None)
+            credits_total = None
+            credits_usage = None
+            credits_remaining = None
+
+            if mgmt_key:
+                try:
+                    c_req = urllib.request.Request(
+                        "https://openrouter.ai/api/v1/credits",
+                        headers={
+                            "Authorization": f"Bearer {mgmt_key}",
+                            "User-Agent": "Hermes-Agent-OpenRouter/1.0",
+                        }
+                    )
+                    with urllib.request.urlopen(c_req, timeout=8) as c_resp:
+                        c_data = json.loads(c_resp.read().decode("utf-8")).get("data", {})
+                        credits_total = c_data.get("total_credits")
+                        credits_usage = c_data.get("total_usage")
+                        if credits_total is not None and credits_usage is not None:
+                            credits_remaining = max(0.0, float(credits_total) - float(credits_usage))
+                except Exception:
+                    pass
+
             result = {
                 "valid": True,
                 "label": data.get("label", "Key"),
@@ -213,6 +265,10 @@ def fetch_auth_key(force: bool = False) -> Dict[str, Any]:
                 "usage_usd": data.get("usage", 0.0),
                 "remaining_usd": (data.get("effective_budget") or {}).get("remaining_usd"),
                 "is_management_key": data.get("is_management_key", False),
+                "has_mgmt_key": bool(mgmt_key),
+                "credits_total": credits_total,
+                "credits_usage": credits_usage,
+                "credits_remaining": credits_remaining,
                 "workspace_id": data.get("workspace_id"),
                 "usage_daily": data.get("usage_daily", 0.0),
                 "usage_weekly": data.get("usage_weekly", 0.0),
