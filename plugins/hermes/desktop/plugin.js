@@ -25,7 +25,7 @@ import {
 import { useState, useMemo } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
-const ID = "openrouter-manager";
+const ID = "openrouter-arbiter";
 const CLI_TIMEOUT_MS = 25_000;
 
 const currentScenarioAtom = atom("expected");
